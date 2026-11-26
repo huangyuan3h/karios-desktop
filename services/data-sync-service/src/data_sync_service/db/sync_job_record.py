@@ -98,31 +98,30 @@ def insert_record(
             },
             dedupe_key=dedupe,
         )
-        # OPT-144: peripheral (low-severity) jobs don't page the phone on a
-        # single failure — every failure is still in system_events + the hub
-        # digest. A 3-streak (or any high-severity failure) emits.
-        streak = consec_failures(job_type) if sev != "high" else 1
-        if sev == "high" or streak >= _PERIPHERAL_STREAK_EMIT:
+        # 2026-11-26: only high-severity jobs page the phone. Peripheral
+        # (low-severity) failures are still recorded in system_events + visible
+        # in the hub digest, but never Bark — a failure streak in
+        # alpha_radar/option_iv is not a signal for the live 母港 M30 strategy.
+        # The jobs themselves keep running.
+        if sev == "high":
             emit_event(
                 "job_failed",
                 {
                     "job_type": job_type,
                     "error": error_message or "unknown error",
                     "last_ts_code": last_ts_code,
-                    "streak": streak,
+                    "streak": 1,
                 },
                 dedupe_key=dedupe,
             )
-
-
-_PERIPHERAL_STREAK_EMIT = 3
 
 
 def consec_failures(job_type: str, *, limit: int = 10) -> int:
     """Trailing consecutive-failure count for job_type (newest first).
 
     Counts failure rows back to (excluding) the latest success, capped at
-    ``limit``. Used by OPT-144 to page peripheral jobs only on a streak.
+    ``limit``. Kept for hub/debug views; no longer gates phone pushes
+    (peripheral failures never Bark).
     Never raises (0 on error).
     """
     try:
