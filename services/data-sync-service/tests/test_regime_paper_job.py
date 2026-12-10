@@ -121,6 +121,30 @@ def test_job_is_not_a_phone_page() -> None:
     assert regime_paper_job.JOB_ID not in HIGH_JOB_TYPES
 
 
+def test_default_run_loads_the_script_appender(monkeypatch, tmp_path: Path) -> None:
+    append_fn, default_path = regime_paper_job._load_appender()
+    assert append_fn.__name__ == "append_paper_log"
+    assert default_path.name == "paper_log.csv"
+
+    seen: dict[str, object] = {}
+
+    def fake_load():
+        def append(path):
+            seen["path"] = path
+            return {"appended": 0}
+
+        return append, tmp_path / "paper_log.csv"
+
+    monkeypatch.setattr(regime_paper_job, "_load_appender", fake_load)
+    monkeypatch.setattr(
+        "data_sync_service.scheduler._job_guard.record_success",
+        lambda job_id, **kwargs: seen.setdefault("job", job_id),
+    )
+    regime_paper_job.run()
+    assert seen["path"] == tmp_path / "paper_log.csv"
+    assert seen["job"] == "regime_paper_append"
+
+
 def test_scheduler_registers_regime_paper_after_close() -> None:
     from data_sync_service.api.sync_routes import SYNC_JOB_TYPES
     from data_sync_service.scheduler import create_scheduler

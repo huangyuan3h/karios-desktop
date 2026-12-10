@@ -196,6 +196,7 @@ class TestCreateScheduler:
             "factor_live_append",
             "daily_confirm_reconcile",
             "strategy_alerts_refresh",
+            "regime_paper_append",
         }
         assert ids == expected
 

@@ -36,7 +36,7 @@ def test_run_scans_latest_open_date(monkeypatch: pytest.MonkeyPatch) -> None:
 
     captured: list[tuple[str, bool, str | None]] = []
 
-    def fake_insert(job_type, success, last_ts_code=None, error_message=None):
+    def fake_insert(job_type, success, last_ts_code=None, error_message=None, **_kwargs):
         captured.append((job_type, success, error_message))
 
     monkeypatch.setattr("data_sync_service.scheduler._job_guard.insert_record", fake_insert)
@@ -66,7 +66,7 @@ def test_run_records_failure(monkeypatch: pytest.MonkeyPatch) -> None:
 
     captured: list[tuple[str, bool, str | None]] = []
 
-    def fake_insert(job_type, success, last_ts_code=None, error_message=None):
+    def fake_insert(job_type, success, last_ts_code=None, error_message=None, **_kwargs):
         captured.append((job_type, success, error_message))
 
     monkeypatch.setattr("data_sync_service.scheduler._job_guard.insert_record", fake_insert)
