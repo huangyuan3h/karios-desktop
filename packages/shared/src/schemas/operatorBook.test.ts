@@ -2,6 +2,19 @@ import { describe, expect, it } from 'vitest';
 
 import { OperatorBookConfirmSchema, OperatorBookSchema } from './operatorBook';
 
+const health = {
+  panel1430: {
+    ok: true,
+    detail: '14:30 面板 2026-12-10 覆盖率 0.8',
+    date: '2026-12-10',
+    coverage: 0.8,
+    minCoverage: 0.2,
+  },
+  pool: { ok: true, detail: '自选池来自一次已应用且未跳过的运行', skipped: false, applied: true },
+  parking: { ok: true, detail: '停车镜像已对齐', aligned: true },
+  paperLog: { ok: true, detail: 'paper_log 最后 2026-12-10', date: '2026-12-10' },
+};
+
 const scoreboard = {
   live: { nav: 1.002, date: '2026-12-09' },
   followM30: { nav: 0.998, date: '2026-12-09' },
@@ -31,7 +44,8 @@ describe('OperatorBookSchema', () => {
       ],
       scoreboard,
       nextReview: '2026-12-15',
-      health: {},
+      health,
+      extraHint: 'ignored by older readers',
     });
     expect(out.book).toBe('homeport_m30');
     expect(out.orders).toHaveLength(1);
@@ -52,7 +66,15 @@ describe('OperatorBookSchema', () => {
       orders: [],
       scoreboard,
       nextReview: '2026-12-15',
-      health: {},
+      health: {
+        ...health,
+        panel1430: {
+          ...health.panel1430,
+          ok: false,
+          date: '2026-12-09',
+          detail: '14:30 面板日期不是今日（面板 2026-12-09，收盘 2026-12-10）',
+        },
+      },
     });
     expect(out.fresh).toBe(false);
     expect(out.orders).toEqual([]);

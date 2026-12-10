@@ -2,6 +2,8 @@
 
 import { useQuery } from '@tanstack/react-query';
 
+import type { OperatorBook } from '@karios/shared';
+
 import { apiGetJson, apiPostJson } from '@/lib/api/client';
 
 /** One agent overlay (P0: `hold_same_key_rebuy`). */
@@ -143,6 +145,16 @@ export type DecisionLogBody = {
   confidence?: number | null;
   meta?: Record<string, unknown> | null;
 };
+
+/** Homeport book. `fresh=false` means today does not trade. */
+export function useOperatorBookQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['agent', 'operator-book'],
+    queryFn: () => apiGetJson<OperatorBook>('/v1/agent/operator-book'),
+    staleTime: 60_000,
+    enabled,
+  });
+}
 
 /** One-shot contract for the agent (curl / 乐乐). */
 export function useDecisionContractQuery(tradeDate?: string, enabled = true) {

@@ -24,7 +24,7 @@
 > 拍板：线上跟随仍是**母港 M30**。2 状态、港湾、H2-a25、实盘偏离都要让人和 agent **看得见、比得了**，但它们不是下单指令。
 > 依据：[`regime-switch-paper-2026-11-15.md`](backtests/stable/regime-switch-paper-2026-11-15.md)（2026-11-16：对照继续记，不改 `/settings/strategy-mode`，不因为某一本影子领先就换跟随）。
 > 12-09 记分板（起点 11-13 = 1.0）：实盘 1.002，跟母港 0.998，2 状态 0.951，港湾 0.934，H2-a25 0.925。这是对照，不是换书的理由。复核日仍是 2026-12-15 / 2027-02-15 / 2027-05-15。
-> 顺序：246（完成）→ 247（调度已完成，12-15 过程复核待记）→ 249（完成）→ 248（完成）→ 250 → 251。一次一条。不改 S-3 / 停车 / 权重，不接券商。
+> 顺序：246（完成）→ 247（调度已完成，12-15 过程复核待记）→ 249（完成）→ 248（完成）→ 250（完成）→ 251。一次一条。不改 S-3 / 停车 / 权重，不接券商。
 
 ### OPT-246 [x] 2026-12-10 · 下单只出自母港 M30，对照留在记分板
 
@@ -54,17 +54,9 @@
 
 `POST /v1/agent/operator-book/confirm` 只接受 confirmed / amended / deferred / rejected。决定写入已有 `decision_actions`（mode 固定 `homeport`），选择账同一天覆盖。详见 [`archive/2026-12-10-opt-248-operator-confirm.md`](archive/2026-12-10-opt-248-operator-confirm.md)。
 
-### OPT-250 [ ] 收盘链健康写进同一份合同
+### OPT-250 [x] 2026-12-10 · 收盘链健康写进同一份合同
 
-**ROI**：高。依赖 OPT-249。这不是 OPT-170 那块独立健康大屏。
-
-**做**：`GET /v1/agent/operator-book` 的 `health` 填上：14:30 面板日期与覆盖率是否达到当日全市场门槛、自选池是否来自一次 `skipped=false` 且已应用的运行、停车镜像是否对齐、`paper_log` 最后日期。任一项失败 → `fresh=false`，`idleReason` 写该项，`orders=[]`。人看的母港操作卡在同一条件显示「今日不动作」和同一句原因。
-
-**不做**：新的健康页面；放宽 `MIN_BREADTH_COVERAGE`；失败时改走记分板上的另一本书。
-
-**文件**：只扩展 OPT-249 的响应组装与操作卡的空状态。测试覆盖「面板日期不是今天」「池子运行被跳过」两条，`orders` 必须为空。
-
-**验收**：与 OPT-249 的 schema 兼容（只把 `health` 从空对象填实）。旧客户端忽略未知字段仍能读 `book` 与 `orders`。
+`health` 填上 14:30 面板、自选池、停车镜像、`paper_log`。任一项失败则 `fresh=false`、`orders=[]`，操作卡显示「今日不动作」和同一句原因。详见 [`archive/2026-12-10-opt-250-close-chain-health.md`](archive/2026-12-10-opt-250-close-chain-health.md)。
 
 ### OPT-251 [ ] Bot 说明书改指这份合同
 
