@@ -1284,9 +1284,11 @@ _rs_rank_cache_lock = threading.Lock()
 def compute_rs_ranks(symbols: list[str], as_of_date: str | None = None) -> dict[str, float]:
     """Return {symbol: percentile} of 20-day relative strength vs ALL stocks.
 
-    Percentile 0-1 (strongest = 1.0). Ranking pool = every stock with a bar
-    on the as-of date; benchmark subtraction is skipped (constant shift does
-    not change ranks). Results cached per as-of date.
+    Percentile 0-1 (strongest = 1.0). Ranking pool = every name with a bar
+    inside the lookback; benchmark subtraction is skipped (constant shift does
+    not change ranks). The as-of date and the 21-session window are CN
+    sessions only (``daily`` mixes CN and HK; an HK-only holiday would
+    otherwise shorten ``lag(close, 20)``). Results cached per as-of date.
     """
     global _rs_rank_cache, _rs_rank_cache_date
     from data_sync_service.service.trendok import _symbol_to_ts_code
@@ -1300,13 +1302,15 @@ def compute_rs_ranks(symbols: list[str], as_of_date: str | None = None) -> dict[
     # resolve as-of: latest trade date in daily <= as_of_date
     with get_connection() as conn:
         with conn.cursor() as cur:
+            # CN sessions only — same predicate as backtest_engine._load_calendar.
+            cn_only = "ts_code NOT LIKE '%%.HK'"
             if as_of_date:
                 cur.execute(
-                    "SELECT MAX(trade_date) FROM daily WHERE trade_date <= %s",
+                    f"SELECT MAX(trade_date) FROM daily WHERE trade_date <= %s AND {cn_only}",
                     (as_of_date,),
                 )
             else:
-                cur.execute("SELECT MAX(trade_date) FROM daily")
+                cur.execute(f"SELECT MAX(trade_date) FROM daily WHERE {cn_only}")
             latest = cur.fetchone()
             latest = str(latest[0]) if latest and latest[0] else None
     if not latest:
@@ -1329,7 +1333,9 @@ def compute_rs_ranks(symbols: list[str], as_of_date: str | None = None) -> dict[
                               AND trade_date >= (
                                   SELECT MIN(trade_date) FROM (
                                       SELECT DISTINCT trade_date FROM daily
-                                      WHERE trade_date <= %s ORDER BY trade_date DESC LIMIT 21
+                                      WHERE trade_date <= %s
+                                        AND ts_code NOT LIKE '%%.HK'
+                                      ORDER BY trade_date DESC LIMIT 21
                                   ) w
                               )
                               AND close > 0

@@ -506,3 +506,42 @@ def test_failed_limitup_rate_fallback_default(monkeypatch) -> None:
     assert out["failed_rate"] == 0.0
     assert out["raw"]["source"] == "fallback"
     monkeypatch.undo()
+
+
+def test_panic_cooldown_uses_cn_calendar(monkeypatch) -> None:
+    """OPT-184: cooldown sessions come from the CN calendar, not CN∪HK."""
+    calls: list[tuple[str, str, str]] = []
+
+    def fake_calendar(start: str, end: str, market: str = "CN") -> list[str]:
+        calls.append((start, end, market))
+        return ["2026-06-19", "2026-06-22", "2026-06-23"]
+
+    monkeypatch.setattr(
+        ms,
+        "get_cn_sentiment",
+        lambda **_kw: {"items": [{"date": "2026-06-18", "riskMode": "no_new_positions"}]},
+    )
+    monkeypatch.setattr(
+        "data_sync_service.service.backtest_engine._load_calendar",
+        fake_calendar,
+    )
+    out = ms.get_panic_cooldown(days=10, cooldown_days=3, as_of_date="2026-06-20")
+    assert calls == [("2026-06-19", "2026-08-17", "CN")]
+    assert out["lastPanicDate"] == "2026-06-18"
+    assert out["cooldownEndDate"] == "2026-06-23"
+    assert out["active"] is True
+
+
+def test_panic_cooldown_empty_cn_calendar_stays_on_panic_day(monkeypatch) -> None:
+    monkeypatch.setattr(
+        ms,
+        "get_cn_sentiment",
+        lambda **_kw: {"items": [{"date": "2026-06-18", "riskMode": "extreme_caution"}]},
+    )
+    monkeypatch.setattr(
+        "data_sync_service.service.backtest_engine._load_calendar",
+        lambda *_a, **_k: [],
+    )
+    out = ms.get_panic_cooldown(days=10, cooldown_days=3, as_of_date="2026-06-20")
+    assert out["cooldownEndDate"] == "2026-06-18"
+    assert out["active"] is False
