@@ -196,6 +196,7 @@ class TestCreateScheduler:
             "factor_live_append",
             "daily_confirm_reconcile",
             "strategy_alerts_refresh",
+            "regime_paper_append",
         }
         assert ids == expected
 
@@ -1190,6 +1191,7 @@ def test_catchup_retries_skipped_watchlist_automation(monkeypatch) -> None:
     monkeypatch.setattr(scheduler_pkg.paper_backtest_mirror_job, "run", lambda: None)
     monkeypatch.setattr(scheduler_pkg.sleeve_paper_job, "run", lambda: None)
     monkeypatch.setattr(scheduler_pkg.bar_5min_job, "run", lambda: None)
+    monkeypatch.setattr(scheduler_pkg.regime_paper_job, "run", lambda: None)
 
     scheduler_pkg.catchup_missed_eod_chain()
 
@@ -1338,3 +1340,38 @@ def test_catchup_skips_without_close_sync_or_on_weekend(monkeypatch) -> None:
     monkeypatch.setattr(scheduler_pkg.sleeve_paper_job, "run", lambda: ran.append("sleeve"))
     scheduler_pkg.catchup_missed_eod_chain()
     assert ran == []
+
+
+def test_catchup_regime_paper_waits_until_timelines(monkeypatch) -> None:
+    """19:25 cron, catch-up only at/after 19:30, and a today-record is enough."""
+    _patch_today_runs(monkeypatch)
+    calls = {"paper": 0}
+    for name in (
+        "watchlist_automation_job",
+        "paper_s3_intake_job",
+        "cn_industry_post_close_job",
+        "paper_backtest_mirror_job",
+        "sleeve_paper_job",
+        "bar_5min_job",
+    ):
+        monkeypatch.setattr(getattr(scheduler_pkg, name), "run", lambda: None)
+    monkeypatch.setattr(
+        scheduler_pkg.regime_paper_job,
+        "run",
+        lambda: calls.__setitem__("paper", calls["paper"] + 1),
+    )
+    from data_sync_service.scheduler import close_sync_job
+
+    monkeypatch.setattr(close_sync_job, "run", lambda: None)
+
+    _monkey_cst(monkeypatch, 19, 20)
+    scheduler_pkg.catchup_missed_eod_chain()
+    assert calls["paper"] == 0
+
+    _monkey_cst(monkeypatch, 19, 30)
+    scheduler_pkg.catchup_missed_eod_chain()
+    assert calls["paper"] == 1
+
+    _patch_today_runs(monkeypatch, ran={"regime_paper_append"})
+    scheduler_pkg.catchup_missed_eod_chain()
+    assert calls["paper"] == 1

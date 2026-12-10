@@ -390,6 +390,8 @@ SYNC_JOB_TYPES: tuple[str, ...] = (
     "daily_confirm_reconcile",
     # 2026-11-12: after-close decay / revival / excess delta pack for chat
     "strategy_alerts_refresh",
+    # OPT-247: 2-state paper log fill. Failure is a record only (no phone).
+    "regime_paper_append",
 )
 
 

@@ -775,6 +775,17 @@ export const SCHEDULER_JOB_CATALOG: readonly SchedulerJobMeta[] = [
     { endpoint: '/v1/agent/strategy-alerts/run', method: 'POST', label: '立即生成提醒' },
   ),
   meta(
+    'regime_paper_append',
+    'factors',
+    '2 状态纸面日志',
+    '工作日 19:25 把 2 状态纸面日志从最后一行补到最近一个已收盘交易日。只记分，不改设置、不下单。失败只写任务记录，不推手机。',
+    '工作日 19:25',
+    '25 19 * * 1-5',
+    'cron',
+    true,
+    5,
+  ),
+  meta(
     'xq_follow_snapshot',
     'factors',
     '雪球关注度快照',

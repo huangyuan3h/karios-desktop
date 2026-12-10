@@ -64,6 +64,8 @@ def insert_record(
     success: bool,
     last_ts_code: str | None = None,
     error_message: str | None = None,
+    *,
+    notify: bool = True,
 ) -> None:
     ensure_table()
     with get_connection() as conn:
@@ -76,7 +78,9 @@ def insert_record(
                 (job_type, success, last_ts_code, error_message),
             )
         conn.commit()
-    if not success:
+    # notify=False keeps the row and skips system_events + the phone webhook.
+    # Scoreboard jobs (regime paper) use this: a gap is a record, not a page.
+    if not success and notify:
         from data_sync_service.db.system_events import insert_event, severity_for_job
         from data_sync_service.db.webhook import emit_event
 

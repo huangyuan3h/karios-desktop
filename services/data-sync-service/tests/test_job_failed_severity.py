@@ -96,6 +96,23 @@ def test_low_severity_emits_on_third_streak(monkeypatch) -> None:
     assert emitted[0]["payload"]["job_type"] == jt
 
 
+def test_notify_false_records_the_row_and_never_pages(monkeypatch) -> None:
+    emitted = _emitted(monkeypatch)
+    jt = _job()
+    for i in range(3):
+        rec.insert_record(jt, success=False, error_message=f"e{i}", notify=False)
+    assert emitted == []
+    assert rec.consec_failures(jt) == 3
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM system_events WHERE dedupe_key LIKE %s",
+                (f"job_failed:{jt}%",),
+            )
+            n = cur.fetchone()[0]
+    assert n == 0
+
+
 def test_success_resets_streak(monkeypatch) -> None:
     emitted = _emitted(monkeypatch)
     jt = _job()
