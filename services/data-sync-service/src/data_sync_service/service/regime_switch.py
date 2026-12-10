@@ -113,7 +113,7 @@ def get_regime_target(as_of_date: str | None = None) -> dict[str, Any]:
         "nextReview": next_review.isoformat(),
         "rule": RULE,
         "note": (
-            "自动跟随为只读标签；手动策略选择在 Watchlist 页已关闭。"
+            "记分板：本月 2 状态目标，不产生买卖。"
             + (" S-gap 为进攻引擎，拥挤/衰减时卫星腿收益打折。" if state == "bull" else "")
         ),
     }

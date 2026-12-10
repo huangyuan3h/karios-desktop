@@ -424,30 +424,24 @@ class TestSatelliteLiveJob:
         assert records[0]["success"] is False
 
     def test_emit_action_pushes_for_selected_mode(self, monkeypatch) -> None:
-        """OPT-223: the push carries the selected strategy's action."""
+        """OPT-246: a stored starship mode still pushes the 母港 order book."""
         from data_sync_service.scheduler import satellite_live_job as job
-        from data_sync_service.service import multi_asset_sleeve as mas
+        from data_sync_service.service import daily_adjust
 
         emitted: list[dict] = []
         monkeypatch.setattr(
             "data_sync_service.api.settings_routes.selected_strategy_mode", lambda: "starship"
         )
         monkeypatch.setattr(
+            daily_adjust,
+            "load_live_sleeve",
+            lambda day: {"action": "HOLD", "message": "港湾停车：持有 ETF:513350"},
+        )
+        monkeypatch.setattr(
             "data_sync_service.db.webhook.emit_event",
             lambda et, payload, dedupe_key: emitted.append(
                 {"type": et, "payload": payload, "key": dedupe_key}
             ),
-        )
-        monkeypatch.setattr(
-            mas,
-            "_pick",
-            lambda *, as_of=None: {
-                "key": "OIL",
-                "ts": "513350.SH",
-                "symbol": "ETF:513350",
-                "name": "富国油气QDII",
-                "mom60": 31.7,
-            },
         )
         panel = {
             "tradeDate": "2026-09-17",
@@ -472,12 +466,10 @@ class TestSatelliteLiveJob:
         job._emit_action(panel)
         assert len(emitted) == 1
         assert emitted[0]["type"] == "satellite_action"
-        assert emitted[0]["key"] == "satellite_action:2026-09-17:starship"
+        assert emitted[0]["key"] == "satellite_action:2026-09-17:homeport"
         payload = emitted[0]["payload"]
-        assert payload["strategyLabel"] == "星舰 v2"
-        assert payload["exits"] == ["000978.SZ"]
-        assert "卖出资金停入 H2 停车腿（富国油气QDII 513350.SH）" in payload["lines"]
-        assert any("闸关" in ln for ln in payload["lines"])
+        assert payload["strategyLabel"] == "母港 M30"
+        assert "000978.SZ" not in payload.get("lines", [])
 
     def test_emit_action_homeport_always_pushes_daily_adjust(self, monkeypatch) -> None:
         """2026-11-05: default/live homeport must get the fixed 14:30 push."""

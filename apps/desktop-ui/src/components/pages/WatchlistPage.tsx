@@ -19,28 +19,23 @@ import { useAlphaRadarCatalystQuery } from '@/lib/queries/alphaRadar';
 import { useDashboardSummaryQuery } from '@/lib/queries/dashboard';
 import { useDashboardSentimentQuery } from '@/lib/queries/sentiment';
 import { useWatchlistRegimeTargetQuery, useWatchlistRsRanksQuery } from '@/lib/queries/watchlist';
-import { pushStrategyModeToServer, type StrategyMode } from '@/lib/strategy-settings';
+import { ORDER_BOOK_MODE } from '@/lib/strategy-settings';
 
 /**
  * Watchlist follow page (母港M30 baseline).
  *
  * Top-to-bottom: 账户（最小一行，总资金是份数/金额换算的分母） →
- * 自动 regime 卡片（只读目标 + S-gap 健康度） → 操作引导（PortfolioHealthCard，
- * 顶部是今日结论 + 编号操作清单，次要细节在同一组件内弱化展示） →
+ * regime 记分板（只读，不下单）+ S-gap 健康度 → 操作引导（PortfolioHealthCard，
+ * 固定母港 M30；顶部是今日结论 + 编号操作清单） →
  * watchlist 表格 + 添加输入框（页面本体）。
  *
  * TodayTodo / 跟仓 / 工具类卡片不在此页渲染（源码保留，以后可能复用，
  * 不要新建折叠“详情”区）。
  */
 export function WatchlistPage({ onOpenStock }: { onOpenStock?: (symbol: string) => void } = {}) {
-  // 2026-11-15: the watchlist is auto-regime, not a manual selector. The
-  // month-end 000300-vs-MA200 target is the single source; the page mirrors it
-  // to the backend so Bark/notification copy follows the same strategy.
+  // OPT-246: the month-end target is a scoreboard. It must not select the
+  // order card and must not be written to /settings/strategy-mode.
   const regimeQ = useWatchlistRegimeTargetQuery();
-  const autoMode = (regimeQ.data?.target ?? 'homeport') as StrategyMode;
-  React.useEffect(() => {
-    if (regimeQ.data?.target) pushStrategyModeToServer(regimeQ.data.target);
-  }, [regimeQ.data?.target]);
   const sentimentQuery = useDashboardSentimentQuery();
   const liteSummaryQuery = useDashboardSummaryQuery();
   const catalystQuery = useAlphaRadarCatalystQuery(DEFAULT_CATALYST_MAX_AGE_DAYS);
@@ -182,7 +177,7 @@ export function WatchlistPage({ onOpenStock }: { onOpenStock?: (symbol: string) 
         <AccountBar compact />
         <RegimeAutoCard data={regimeQ.data} isLoading={regimeQ.isLoading} error={regimeQ.error} />
         <SgapHealthCard />
-        <PortfolioHealthCard mode={autoMode} onOpenStock={onOpenStock} />
+        <PortfolioHealthCard mode={ORDER_BOOK_MODE} onOpenStock={onOpenStock} />
 
         <section className="mb-4 min-w-0 rounded-xl border border-[var(--k-border)] bg-[var(--k-surface)] p-4">
           <div className="mb-2 text-sm font-medium">Add</div>

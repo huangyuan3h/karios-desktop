@@ -386,6 +386,7 @@ CSV **留在磁盘当档案**（zip 约 2.7GB 即可，解压的 13GB 目录导�
 
 | # | 动作 | 预期 |
 |---|------|------|
+| 246 | 母港下单与 agent 合同（只做 ROI 高的六条） | [`optimization-checklist.md`](optimization-checklist.md) OPT-246–251。跟随保持母港 M30；其余策略只进记分板 |
 | 9 | 付费API矩阵 | 上云选型 P1 |
 | 2b | Tunnel 端到端 `brew install cloudflared` | 远程前提 P1 |
 

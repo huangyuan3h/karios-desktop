@@ -5,10 +5,10 @@ import type { RegimeTarget } from '@karios/shared';
 import { cn } from '@/lib/utils';
 
 /**
- * Read-only auto regime label for the Watchlist page.
+ * Month-end 2-state scoreboard (OPT-246).
  *
- * The page no longer renders the manual strategy switcher; the target comes
- * from GET /watchlist/regime-target (month-end 000300 vs MA200, 2-state).
+ * Shows the regime target from GET /watchlist/regime-target. It does not
+ * select orders and has no buy/sell actions. The order card is 母港 M30.
  */
 export function RegimeAutoCard({
   data,
@@ -31,9 +31,9 @@ export function RegimeAutoCard({
       className="mb-4 rounded-lg border border-[var(--k-border)] bg-[var(--k-surface)] px-3 py-2"
     >
       <div className="flex flex-wrap items-baseline gap-2">
-        <span className="text-[12px] font-medium">自动跟随（只读）</span>
+        <span className="text-[12px] font-medium">记分板 · 本月 2 状态目标</span>
         <span className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-800 dark:text-sky-200">
-          手动策略选择已关闭
+          不下单
         </span>
         {isLoading ? <span className="text-[10px] text-[var(--k-muted)]">读取 regime…</span> : null}
       </div>
@@ -44,7 +44,7 @@ export function RegimeAutoCard({
             ? `regime 读取失败：${String(error ?? data?.error)}`
             : 'regime 数据不可用'}
           <div className="mt-0.5 text-[10px] text-[var(--k-muted)]">
-            规则：月末确认 000300 vs MA200；数据恢复后自动切回目标策略。
+            规则：月末确认 000300 vs MA200。这是对照，不是今日下单。
           </div>
         </div>
       ) : (
