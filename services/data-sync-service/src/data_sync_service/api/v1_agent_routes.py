@@ -16,6 +16,7 @@
 | GET  /v1/agent/timeline-brief           | Compact, cache-first recent timeline note |
 | GET  /v1/agent/decision-log             | Read back today's / recent decision rows |
 | POST /v1/agent/decision-log             | One minimal decision-log row (TIP-015) |
+| POST /v1/agent/operator-book/confirm    | Confirm / amend / defer / reject the book |
 | POST /v1/agent/daily-confirm            | Persist 14:30 advice + Yuan's decision |
 | POST /v1/agent/daily-confirm/reconcile  | Fill next-session fills / deviations |
 | GET  /v1/agent/watchlist                | Current watchlist registry (+ positions) |
@@ -79,6 +80,72 @@ def get_operator_book() -> dict[str, Any]:
     ``health`` is reserved for the close-chain checks (OPT-250).
     """
     return load_operator_book()
+
+
+class OperatorBookConfirmBody(BaseModel):
+    tradeDate: str = Field(..., description="ISO date of the session being confirmed.")
+    decision: str = Field(..., description="confirmed | amended | deferred | rejected")
+    note: str | None = Field(default=None, max_length=2000)
+    decisionLines: list[Any] | None = Field(
+        default=None,
+        description="Holdings he actually kept when the decision is not a full follow.",
+    )
+    liveRet: float | None = Field(
+        default=None,
+        description="Measured return of the confirmed holdings. Omitted means 0.",
+    )
+    followRet: float | None = Field(
+        default=None,
+        description="Measured return of following the homeport instruction. Omitted means 0.",
+    )
+    harborRet: float | None = Field(
+        default=None,
+        description="Harbor return when paper_log has no harbor column. Omitted means 0.",
+    )
+    sessionClosed: bool = Field(
+        default=True, description="False before the close: both returns are 0."
+    )
+    rateKnown: bool = Field(
+        default=True,
+        description="False when the repo rate is missing: both returns are 0.",
+    )
+
+
+@router.post(
+    "/operator-book/confirm",
+    summary="Confirm, amend, defer, or reject today's homeport book.",
+)
+def post_operator_book_confirm(body: OperatorBookConfirmBody) -> dict[str, Any]:
+    """Write the decision onto the existing daily-confirm row and the choice log.
+
+    Same-day calls replace that date. The stored strategy mode is not changed.
+    """
+    from data_sync_service.service.agent_daily_confirm import confirm_operator_book
+    from data_sync_service.service.operator_book import CHOICE_LOG, PAPER_LOG, _read_csv
+
+    day = body.tradeDate[:10]
+    try:
+        date.fromisoformat(day)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"invalid tradeDate: {day}") from exc
+    try:
+        return confirm_operator_book(
+            trade_date=day,
+            decision=body.decision,
+            note=body.note,
+            decision_lines=body.decisionLines,
+            choice_path=CHOICE_LOG,
+            paper_rows=_read_csv(PAPER_LOG),
+            live_ret=body.liveRet,
+            follow_ret=body.followRet,
+            harbor_ret=body.harborRet,
+            session_closed=body.sessionClosed,
+            rate_known=body.rateKnown,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"operator book confirm failed: {exc}") from exc
 
 
 class OverlayBody(BaseModel):

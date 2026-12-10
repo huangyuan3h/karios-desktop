@@ -24,7 +24,7 @@
 > 拍板：线上跟随仍是**母港 M30**。2 状态、港湾、H2-a25、实盘偏离都要让人和 agent **看得见、比得了**，但它们不是下单指令。
 > 依据：[`regime-switch-paper-2026-11-15.md`](backtests/stable/regime-switch-paper-2026-11-15.md)（2026-11-16：对照继续记，不改 `/settings/strategy-mode`，不因为某一本影子领先就换跟随）。
 > 12-09 记分板（起点 11-13 = 1.0）：实盘 1.002，跟母港 0.998，2 状态 0.951，港湾 0.934，H2-a25 0.925。这是对照，不是换书的理由。复核日仍是 2026-12-15 / 2027-02-15 / 2027-05-15。
-> 顺序：246（完成）→ 247（调度已完成，12-15 过程复核待记）→ 249（完成）→ 248 → 250 → 251。一次一条。不改 S-3 / 停车 / 权重，不接券商。
+> 顺序：246（完成）→ 247（调度已完成，12-15 过程复核待记）→ 249（完成）→ 248（完成）→ 250 → 251。一次一条。不改 S-3 / 停车 / 权重，不接券商。
 
 ### OPT-246 [x] 2026-12-10 · 下单只出自母港 M30，对照留在记分板
 
@@ -50,22 +50,9 @@
 
 `GET /v1/agent/operator-book` 恒为 `homeport_m30`。`paper_log` 落后最近收盘日超过 2 个交易日则 `fresh=false` 且 `orders=[]`。`health` 仍是空对象。详见 [`archive/2026-12-10-opt-249-operator-book.md`](archive/2026-12-10-opt-249-operator-book.md)。
 
-### OPT-248 [ ] 确认、改单、不跟，写进现有的两本账
+### OPT-248 [x] 2026-12-10 · 确认、改单、不跟，写进现有的两本账
 
-**ROI**：高。依赖 OPT-249 的读形状。实盘与「完全跟母港」的差已经是测量对象（不追原油回买）。`choice_paper_log.csv` 目前没有代码写入方。
-
-**做**：
-
-1. 一个写：`POST /v1/agent/operator-book/confirm`，状态只允许 `confirmed` / `amended` / `deferred` / `rejected`。同一天再确认覆盖当天记录，不插第二行。
-2. 建议与决定写入已有 `decision_actions`（`agent_daily_confirm`，`kind=daily_confirm`）。不新开第五本账。
-3. `choice_paper_log.csv` 由这段代码补齐：`live_*` 来自确认后的持仓，`m30_follow_*` 来自母港指令若被执行，`two_state` / `harbor` / `h2a25` 与 `paper_log.csv` 同源。缺利率或未收盘则记 0 并在 `note` 写明，不编造。
-4. 确认不得修改仓位规则、止损、权重、`/settings/strategy-mode`。
-
-**不做**：bot 在未收到确认时自行记账；把拒绝的单子做成成交；改 paper 计划里的 5pt / 6 个月标准。
-
-**文件**：`service/agent_daily_confirm.py`；`choice_paper` 的纯函数（可放在 `scripts/regime_switch_paper.py` 旁的可测模块，任务与 API 共用）；`api/v1_agent_routes.py`；shared schema。测试用临时 CSV 与假 symbol，不碰 `data/backtest_reports/regime_paper/` 里的真实日志。
-
-**验收**：确认「不跟原油」后，选择账的 `live` 与 `m30_follow` 分叉，2 状态列仍等于当日 `paper_log`；再 POST 一次不产生第二行；settings 不变。
+`POST /v1/agent/operator-book/confirm` 只接受 confirmed / amended / deferred / rejected。决定写入已有 `decision_actions`（mode 固定 `homeport`），选择账同一天覆盖。详见 [`archive/2026-12-10-opt-248-operator-confirm.md`](archive/2026-12-10-opt-248-operator-confirm.md)。
 
 ### OPT-250 [ ] 收盘链健康写进同一份合同
 

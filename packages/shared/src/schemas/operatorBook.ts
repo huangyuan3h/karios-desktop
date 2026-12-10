@@ -44,3 +44,20 @@ export const OperatorBookSchema = z.object({
   health: z.object({}).strict(),
 });
 export type OperatorBook = z.infer<typeof OperatorBookSchema>;
+
+export const OperatorBookConfirmSchema = z.object({
+  ok: z.boolean(),
+  book: z.literal('homeport_m30'),
+  tradeDate: z.string(),
+  decision: z.enum(['confirmed', 'amended', 'deferred', 'rejected']),
+  choice: z.object({
+    date: z.string(),
+    liveNav: z.number(),
+    followM30Nav: z.number(),
+    twoStateNav: z.number(),
+    harborNav: z.number(),
+    h2a25Nav: z.number(),
+    note: z.string(),
+  }),
+});
+export type OperatorBookConfirm = z.infer<typeof OperatorBookConfirmSchema>;

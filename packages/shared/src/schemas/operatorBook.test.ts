@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { OperatorBookSchema } from './operatorBook';
+import { OperatorBookConfirmSchema, OperatorBookSchema } from './operatorBook';
 
 const scoreboard = {
   live: { nav: 1.002, date: '2026-12-09' },
@@ -56,5 +56,24 @@ describe('OperatorBookSchema', () => {
     });
     expect(out.fresh).toBe(false);
     expect(out.orders).toEqual([]);
+  });
+
+  it('parses a confirmation that did not follow the oil order', () => {
+    const out = OperatorBookConfirmSchema.parse({
+      ok: true,
+      book: 'homeport_m30',
+      tradeDate: '2026-12-10',
+      decision: 'rejected',
+      choice: {
+        date: '2026-12-10',
+        liveNav: 1.001,
+        followM30Nav: 0.98,
+        twoStateNav: 0.951,
+        harborNav: 1,
+        h2a25Nav: 0.925,
+        note: '不跟原油',
+      },
+    });
+    expect(out.choice.liveNav).not.toBe(out.choice.followM30Nav);
   });
 });

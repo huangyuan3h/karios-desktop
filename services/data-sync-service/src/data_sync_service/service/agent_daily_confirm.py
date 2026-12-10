@@ -25,6 +25,7 @@ import json
 import logging
 import re
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -223,6 +224,83 @@ def record_daily_confirm(
         outcome=outcome,
     )
     return {"ok": True, "item": row, "advice": advice, "mode": mode_value}
+
+
+def confirm_operator_book(
+    *,
+    trade_date: str,
+    decision: str,
+    note: str | None = None,
+    decision_lines: list[Any] | None = None,
+    choice_path: Path,
+    paper_rows: list[dict[str, Any]] | None = None,
+    live_ret: float | None = None,
+    follow_ret: float | None = None,
+    harbor_ret: float | None = None,
+    session_closed: bool = True,
+    rate_known: bool = True,
+    record: Any = None,
+) -> dict[str, Any]:
+    """Write the homeport confirmation and replace that day's choice-paper row.
+
+    The book is always ``homeport``. This does not change strategy mode,
+    weights, or stops. ``record`` defaults to :func:`record_daily_confirm`.
+    """
+    from data_sync_service.service.choice_paper import (
+        apply_choice_day,
+        read_choice_log,
+        write_choice_log,
+    )
+
+    day = _day(trade_date)
+    status = str(decision or "").strip().lower()
+    if status not in DECISION_STATUSES:
+        raise ValueError(f"decision must be one of {list(DECISION_STATUSES)}")
+    recorder = record or record_daily_confirm
+    recorder(
+        trade_date=day,
+        mode="homeport",
+        decision=status,
+        note=note,
+        decision_lines=decision_lines,
+    )
+    paper = _paper_for_day(paper_rows or [], day)
+    rows = apply_choice_day(
+        read_choice_log(choice_path),
+        day=day,
+        paper=paper,
+        live_ret=live_ret,
+        follow_ret=follow_ret,
+        harbor_ret=harbor_ret,
+        session_closed=session_closed,
+        rate_known=rate_known,
+        followed=status == "confirmed",
+        note=note or "",
+    )
+    write_choice_log(choice_path, rows)
+    written = next(row for row in rows if str(row["date"])[:10] == day)
+    return {
+        "ok": True,
+        "book": "homeport_m30",
+        "tradeDate": day,
+        "decision": status,
+        "choice": {
+            "date": day,
+            "liveNav": float(written["live_nav"]),
+            "followM30Nav": float(written["m30_follow_nav"]),
+            "twoStateNav": float(written["two_state_nav"]),
+            "harborNav": float(written["harbor_nav"]),
+            "h2a25Nav": float(written["h2a25_nav"]),
+            "note": written["note"],
+        },
+    }
+
+
+def _paper_for_day(rows: list[dict[str, Any]], day: str) -> dict[str, Any] | None:
+    for row in reversed(rows):
+        if str(row.get("date") or "")[:10] == day:
+            return row
+    return None
 
 
 # ---------------------------------------------------------------------------
