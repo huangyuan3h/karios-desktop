@@ -31,7 +31,7 @@ import {
   type SleeveRecon,
 } from '@/lib/queries/backtest';
 import { useDashboardSentimentQuery } from '@/lib/queries/sentiment';
-import { mutateAgentOverlay, type AgentWhipState } from '@/lib/queries/agent';
+import { mutateAgentOverlay, useOperatorBookQuery, type AgentWhipState } from '@/lib/queries/agent';
 import { getShanghaiTodayIso } from '@/lib/market-hours';
 import { cn } from '@/lib/utils';
 import {
@@ -474,6 +474,7 @@ function M30OpsSection({
   overlayBusy = false,
   overlayError = null,
   onWhipOverlay,
+  chainIdle = null,
 }: {
   data: PortfolioHealthResponse;
   capital: number | null;
@@ -487,6 +488,8 @@ function M30OpsSection({
   overlayBusy?: boolean;
   overlayError?: string | null;
   onWhipOverlay?: (status: 'accepted' | 'cleared') => void;
+  /** Same sentence as operator-book `idleReason` when the close chain is not fresh. */
+  chainIdle?: string | null;
 }) {
   const cadence = useFollowCadence();
   const today = getShanghaiTodayIso();
@@ -651,8 +654,11 @@ function M30OpsSection({
             ? `腿偏离 ${report.legDriftPt}pt`
             : `单线偏离 ${report.maxLineDriftPt}pt`;
   const deferredSuffix = hasDeferred ? `（S-3 买入 ${deferredStockBuys} 笔${riskCause}暂缓）` : '';
-  const headline =
-    orders.length > 0
+  const shownOrders = chainIdle ? [] : orders;
+  const mark = chainIdle ? '' : shownOrders.length > 0 || hasDeferred ? '⚠ ' : '✓ ';
+  const headline = chainIdle
+    ? `今日不动作 · ${chainIdle}`
+    : orders.length > 0
       ? `今天：卖 ${sells} 笔、买 ${buys} 笔，共 ${orders.length} 笔（${why}）${deferredSuffix} · ${openWord}开盘执行（收盘信号）`
       : `今天无需操作 · ${openWord}开盘无单`;
   const mustActRow = mustActActions[0] ?? null;
@@ -679,12 +685,12 @@ function M30OpsSection({
           data-testid="ops-conclusion"
           className={cn(
             'text-[13px]',
-            orders.length > 0 || hasDeferred
+            chainIdle || orders.length > 0 || hasDeferred
               ? 'text-amber-700 dark:text-amber-300'
               : 'text-emerald-700 dark:text-emerald-300',
           )}
         >
-          {orders.length > 0 || hasDeferred ? '⚠ ' : '✓ '}
+          {mark}
           {headline}
         </span>
         <span className="ml-auto font-mono text-[10px] font-normal tabular-nums text-[var(--k-muted)]">
@@ -726,7 +732,7 @@ function M30OpsSection({
         />
       ) : null}
 
-      {mustActRow ? (
+      {mustActRow && !chainIdle ? (
         <div
           data-testid="ops-must-act"
           className="mt-1.5 rounded-md border border-red-500/50 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-800 dark:text-red-100"
@@ -741,7 +747,7 @@ function M30OpsSection({
         </div>
       ) : null}
 
-      {intradayWarn && !mustActRow ? (
+      {intradayWarn && !mustActRow && !chainIdle ? (
         <div
           data-testid="ops-intraday-warn"
           className="mt-1.5 rounded-md border border-red-500/40 bg-red-500/5 px-2.5 py-1.5 text-[11px] text-red-800 dark:text-red-100"
@@ -802,7 +808,7 @@ function M30OpsSection({
         </p>
       ) : null}
 
-      {intradayWarn && !mustActRow ? (
+      {intradayWarn && !mustActRow && !chainIdle ? (
         <div
           data-testid="ops-intraday-row"
           data-side="SELL"
@@ -839,9 +845,9 @@ function M30OpsSection({
         </div>
       ) : null}
 
-      {orders.length > 0 ? (
+      {shownOrders.length > 0 ? (
         <ol data-testid="ops-list" className="mt-2 list-decimal space-y-1 pl-5 text-[12px]">
-          {orders.map((a, i) => {
+          {shownOrders.map((a, i) => {
             // 真值：闸只拦 S-3 股票新开仓，停车/B3 买入永不暂缓。
             const deferred = riskActive && a.side === 'BUY' && a.leg === 'harbor-stock';
             const whip = isWhipRebuy(a.side, a.symbol, trailExitSymbols);
@@ -935,7 +941,9 @@ function M30OpsSection({
           data-testid="ops-empty"
           className="mt-2 rounded-lg border border-[var(--k-border)]/60 bg-[var(--k-bg)]/40 px-3 py-2 text-[12px] text-emerald-700 dark:text-emerald-300"
         >
-          {pendingParkSell ? (
+          {chainIdle ? (
+            <>今日不动作 · {chainIdle}</>
+          ) : pendingParkSell ? (
             <>
               ⛔ 待执行：卖出 {m30BareCode(pendingParkSell.symbol)} → 逆回购（
               {pendingParkSell.executeHint ?? '次日开盘卖出转逆回购'}
@@ -1765,6 +1773,8 @@ export function PortfolioHealthCard({
     }));
   }, [b3Q.data]);
   const b3Error = b3Q.data && !b3Q.data.ok ? (b3Q.data.error ?? '未知') : null;
+  const bookQ = useOperatorBookQuery(mode === 'homeport' && coreView);
+  const chainIdle = bookQ.data?.fresh === false ? (bookQ.data.idleReason ?? '收盘链未就绪') : null;
   const reconByMarket = React.useMemo(() => {
     const m = new Map<string, ReconItem>();
     for (const r of reconQ.data?.items ?? []) m.set(r.market, r);
@@ -2123,6 +2133,7 @@ export function PortfolioHealthCard({
                 overlayBusy={overlayBusy}
                 overlayError={overlayError}
                 onWhipOverlay={handleWhipOverlay}
+                chainIdle={chainIdle}
               />
             ) : null}
             {/* 次要信息：规则说明 / 动量条 / 停车体检 / 对账细节 / 股票篮 ——

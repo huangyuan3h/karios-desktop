@@ -8,6 +8,17 @@ import { PortfolioHealthCard } from './PortfolioHealthCard';
 const { fetchPortfolioHealth } = vi.hoisted(() => ({
   fetchPortfolioHealth: vi.fn(),
 }));
+const operatorBookMock = vi.hoisted(() => ({
+  useOperatorBookQuery: vi.fn(() => ({
+    data: undefined as { fresh: boolean; idleReason: string | null } | undefined,
+    isError: false,
+    isFetching: false,
+  })),
+}));
+vi.mock('@/lib/queries/agent', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/queries/agent')>('@/lib/queries/agent');
+  return { ...actual, useOperatorBookQuery: operatorBookMock.useOperatorBookQuery };
+});
 vi.mock('@/lib/queries/portfolioHealth', async () => {
   const actual = await vi.importActual<typeof import('@/lib/queries/portfolioHealth')>(
     '@/lib/queries/portfolioHealth',
@@ -133,6 +144,11 @@ function renderCard(props: ComponentProps<typeof PortfolioHealthCard> = {}) {
 
 beforeEach(() => {
   fetchPortfolioHealth.mockReset();
+  operatorBookMock.useOperatorBookQuery.mockReturnValue({
+    data: undefined,
+    isError: false,
+    isFetching: false,
+  });
   backtestMock.b3State = B3_OK;
   accountMock.capital = 1_000_000;
   window.localStorage.clear();
@@ -489,6 +505,24 @@ describe('PortfolioHealthCard M30 ops (homeport)', () => {
       parkPct: 70,
     },
   };
+
+  it('shows 今日不动作 and hides the checklist when the close chain is stale', async () => {
+    operatorBookMock.useOperatorBookQuery.mockReturnValue({
+      data: {
+        fresh: false,
+        idleReason: '14:30 面板日期不是今日（面板 2026-12-09，收盘 2026-12-10）',
+      },
+      isError: false,
+      isFetching: false,
+    });
+    fetchPortfolioHealth.mockResolvedValue({ ...ROTATE_HEALTH } as never);
+    renderCard({ mode: 'homeport' });
+    const conclusion = await screen.findByTestId('ops-conclusion');
+    expect(conclusion.textContent).toContain('今日不动作');
+    expect(conclusion.textContent).toContain('14:30 面板日期不是今日');
+    expect(screen.queryAllByTestId('m30-ops-row')).toHaveLength(0);
+    expect(screen.queryAllByTestId('ops-record')).toHaveLength(0);
+  });
 
   it('shows a one-line verdict plus a sells-first checklist with amounts', async () => {
     fetchPortfolioHealth.mockResolvedValue({ ...ROTATE_HEALTH } as never);

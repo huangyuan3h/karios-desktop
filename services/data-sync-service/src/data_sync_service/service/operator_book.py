@@ -81,44 +81,52 @@ def build_operator_book(
     regime: dict[str, Any] | None = None,
     capital: float | None = None,
     instructions_ok: bool = True,
+    chain: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the operator book from already-loaded facts.
 
     ``sessions`` are closed sessions through ``as_of``, ascending. A paper log
-    more than ``STALE_AFTER`` sessions behind ``as_of`` yields ``fresh=false``
-    and an empty order list.
+    more than ``STALE_AFTER`` sessions behind ``as_of``, or any close-chain
+    check in ``chain``, yields ``fresh=false`` and an empty order list.
+    ``chain`` omitted means the panel, pool and parking mirror are treated as
+    healthy so pure order tests do not touch the database. ``load_operator_book``
+    always reads the live chain.
     """
     paper = paper_rows[-1] if paper_rows else {}
     choice = choice_rows[-1] if choice_rows else {}
+    day = as_of[:10]
     log_date = str(paper.get("date") or "")[:10] or None
-    lag = session_lag(log_date, sessions)
+    health = assess_close_chain(
+        as_of=day,
+        sessions=sessions,
+        paper_date=log_date,
+        chain=chain if chain is not None else _healthy_chain(day),
+    )
+    reason = _first_health_failure(health)
     fresh = True
     idle: str | None = None
     if not instructions_ok:
         fresh = False
         idle = "母港指令不可用"
-    elif log_date is None:
-        fresh = False
-        idle = "paper_log 没有记录"
     elif not sessions:
         fresh = False
         idle = "看不到最近收盘日"
-    elif lag is not None and lag > STALE_AFTER:
+    elif reason:
         fresh = False
-        idle = f"paper_log 落后最近收盘日 {lag} 个交易日（最后 {log_date}，收盘 {as_of}）"
+        idle = reason
     orders = orders_from_adjustments(adjustments, capital=capital) if fresh else []
     if fresh and not orders:
         idle = "今日无需调整"
     return {
         "ok": True,
         "book": BOOK,
-        "asOf": as_of[:10],
+        "asOf": day,
         "fresh": fresh,
         "idleReason": idle,
         "orders": orders,
         "scoreboard": _scoreboard(paper, choice, regime),
         "nextReview": next_review(today),
-        "health": {},
+        "health": health,
     }
 
 
@@ -131,6 +139,7 @@ def load_operator_book(
     adjustments: list[dict[str, Any]] | None = None,
     regime: dict[str, Any] | None = None,
     capital: float | None = None,
+    chain: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Load files and the homeport adjust list, then build the book.
 
@@ -151,6 +160,8 @@ def load_operator_book(
         adjustments, instructions_ok = _homeport_adjustments(as_of)
     if regime is None:
         regime = _regime(as_of)
+    if chain is None:
+        chain = read_close_chain(as_of)
     return build_operator_book(
         today=today,
         as_of=as_of,
@@ -161,7 +172,151 @@ def load_operator_book(
         regime=regime,
         capital=capital,
         instructions_ok=instructions_ok,
+        chain=chain,
     )
+
+
+def assess_close_chain(
+    *,
+    as_of: str,
+    sessions: list[str],
+    paper_date: str | None,
+    chain: dict[str, Any],
+) -> dict[str, Any]:
+    """Fill the four close-chain checks. The first failure becomes ``idleReason``."""
+    from data_sync_service.service.state_bucket_track import MIN_BREADTH_COVERAGE
+
+    panel = chain.get("panel") if isinstance(chain.get("panel"), dict) else None
+    pool = chain.get("pool") if isinstance(chain.get("pool"), dict) else None
+    return {
+        "panel1430": _panel_check(as_of, panel, float(MIN_BREADTH_COVERAGE)),
+        "pool": _pool_check(pool),
+        "parking": _parking_check(bool(chain.get("parking_aligned"))),
+        "paperLog": _paper_check(paper_date, sessions, as_of),
+    }
+
+
+def read_close_chain(as_of: str) -> dict[str, Any]:
+    """Live facts for the four checks. A reader error is that check failing."""
+    return {
+        "panel": _panel_snapshot(),
+        "pool": _pool_snapshot(as_of),
+        "parking_aligned": _parking_aligned(as_of),
+    }
+
+
+def _healthy_chain(as_of: str) -> dict[str, Any]:
+    return {
+        "panel": {"date": as_of, "coverage": 1.0},
+        "pool": {"skipped": False, "applied": True},
+        "parking_aligned": True,
+    }
+
+
+def _first_health_failure(health: dict[str, Any]) -> str | None:
+    for key in ("panel1430", "pool", "parking", "paperLog"):
+        item = health.get(key) or {}
+        if not item.get("ok"):
+            return str(item.get("detail") or key)
+    return None
+
+
+def _panel_check(as_of: str, panel: dict[str, Any] | None, minimum: float) -> dict[str, Any]:
+    date = str((panel or {}).get("date") or "")[:10] or None
+    coverage = _float((panel or {}).get("coverage")) if panel else None
+    base = {"date": date, "coverage": coverage, "minCoverage": minimum}
+    if panel is None or not date:
+        return {**base, "ok": False, "detail": "14:30 面板缺失"}
+    if date != as_of:
+        return {
+            **base,
+            "ok": False,
+            "detail": f"14:30 面板日期不是今日（面板 {date}，收盘 {as_of}）",
+        }
+    if coverage is None or coverage < minimum:
+        shown = "缺失" if coverage is None else f"{coverage:.4g}"
+        return {
+            **base,
+            "ok": False,
+            "detail": f"14:30 面板覆盖率 {shown} 低于全市场门槛 {minimum:.4g}",
+        }
+    return {**base, "ok": True, "detail": f"14:30 面板 {date} 覆盖率 {coverage:.4g}"}
+
+
+def _pool_check(pool: dict[str, Any] | None) -> dict[str, Any]:
+    skipped = bool((pool or {}).get("skipped"))
+    applied = bool((pool or {}).get("applied"))
+    if pool is None or not applied:
+        detail = "自选池运行被跳过" if skipped else "自选池没有已应用的运行"
+        return {"ok": False, "detail": detail, "skipped": skipped, "applied": False}
+    return {
+        "ok": True,
+        "detail": "自选池来自一次已应用且未跳过的运行",
+        "skipped": False,
+        "applied": True,
+    }
+
+
+def _parking_check(aligned: bool) -> dict[str, Any]:
+    if aligned:
+        return {"ok": True, "detail": "停车镜像已对齐", "aligned": True}
+    return {"ok": False, "detail": "停车镜像未对齐", "aligned": False}
+
+
+def _paper_check(paper_date: str | None, sessions: list[str], as_of: str) -> dict[str, Any]:
+    if not paper_date:
+        return {"ok": False, "detail": "paper_log 没有记录", "date": None}
+    if not sessions:
+        return {"ok": False, "detail": "看不到最近收盘日", "date": paper_date}
+    lag = session_lag(paper_date, sessions)
+    if lag is not None and lag > STALE_AFTER:
+        return {
+            "ok": False,
+            "detail": f"paper_log 落后最近收盘日 {lag} 个交易日（最后 {paper_date}，收盘 {as_of}）",
+            "date": paper_date,
+        }
+    return {"ok": True, "detail": f"paper_log 最后 {paper_date}", "date": paper_date}
+
+
+def _panel_snapshot() -> dict[str, Any] | None:
+    try:
+        from data_sync_service.service.satellite_live import load_live_panel
+
+        panel = load_live_panel()
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(panel, dict):
+        return None
+    return {
+        "date": str(panel.get("tradeDate") or "")[:10] or None,
+        "coverage": _float(panel.get("coverage")),
+    }
+
+
+def _pool_snapshot(as_of: str) -> dict[str, Any] | None:
+    try:
+        from data_sync_service.db.watchlist_automation import (
+            automation_applied_on,
+            get_latest_run,
+        )
+
+        applied = automation_applied_on(as_of)
+        run = get_latest_run() or {}
+        same_day = str(run.get("tradeDate") or run.get("trade_date") or "")[:10] == as_of
+        skipped = bool(same_day and run.get("skipped")) and not applied
+        return {"skipped": skipped, "applied": applied}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _parking_aligned(as_of: str) -> bool:
+    try:
+        from data_sync_service.service.sleeve_paper_recon import sleeve_paper_recon
+
+        recon = sleeve_paper_recon(day=as_of)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(isinstance(recon, dict) and recon.get("ok"))
 
 
 def _stored_mode() -> str:

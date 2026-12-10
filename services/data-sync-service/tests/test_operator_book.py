@@ -70,7 +70,8 @@ def test_fresh_book_matches_homeport_list() -> None:
     assert book["scoreboard"]["live"]["nav"] == pytest.approx(1.002)
     assert set(book["scoreboard"]["regimeTarget"]) == {"target", "state", "label"}
     assert book["nextReview"] == "2026-12-15"
-    assert book["health"] == {}
+    assert book["health"]["panel1430"]["ok"] is True
+    assert book["health"]["paperLog"]["date"] == "2026-12-10"
 
 
 def test_three_sessions_behind_is_not_tradable() -> None:
@@ -126,6 +127,11 @@ def test_load_ignores_stored_starport(monkeypatch: pytest.MonkeyPatch) -> None:
         sessions=SESSIONS,
         paper_rows=_paper("2026-12-10"),
         choice_rows=CHOICE,
+        chain={
+            "panel": {"date": "2026-12-10", "coverage": 1.0},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+        },
     )
     assert seen["mode"] == "homeport"
     assert book["book"] == "homeport_m30"
@@ -152,6 +158,11 @@ def test_missing_instructions_are_not_an_empty_tradable_day(
         paper_rows=_paper("2026-12-10"),
         choice_rows=CHOICE,
         regime=REGIME,
+        chain={
+            "panel": {"date": "2026-12-10", "coverage": 1.0},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+        },
     )
     assert book["fresh"] is False
     assert book["orders"] == []
@@ -177,10 +188,71 @@ def test_calendar_or_log_gap_does_not_invent_orders(
         choice_rows=CHOICE,
         adjustments=HOMEPORT,
         regime=REGIME,
+        chain={
+            "panel": {"date": "2026-12-10", "coverage": 1.0},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+        },
     )
     assert book["fresh"] is False
     assert book["orders"] == []
     assert book["idleReason"] == "看不到最近收盘日"
+
+
+def test_load_uses_the_close_chain_readers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "data_sync_service.api.settings_routes.selected_strategy_mode",
+        lambda: "homeport",
+    )
+    monkeypatch.setattr(
+        ob,
+        "read_close_chain",
+        lambda as_of: {
+            "panel": {"date": "2026-12-09", "coverage": 0.9},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+        },
+    )
+    book = ob.load_operator_book(
+        today="2026-12-10",
+        sessions=SESSIONS,
+        paper_rows=_paper("2026-12-10"),
+        choice_rows=CHOICE,
+        adjustments=HOMEPORT,
+        regime=REGIME,
+    )
+    assert book["orders"] == []
+    assert "面板" in book["idleReason"]
+
+
+def test_panel_from_another_day_clears_orders() -> None:
+    book = _book(
+        "2026-12-10",
+        chain={
+            "panel": {"date": "2026-12-09", "coverage": 0.9},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+        },
+    )
+    assert book["fresh"] is False
+    assert book["orders"] == []
+    assert book["idleReason"] == "14:30 面板日期不是今日（面板 2026-12-09，收盘 2026-12-10）"
+    assert book["health"]["panel1430"]["minCoverage"] == pytest.approx(0.2)
+
+
+def test_skipped_pool_run_clears_orders() -> None:
+    book = _book(
+        "2026-12-10",
+        chain={
+            "panel": {"date": "2026-12-10", "coverage": 0.9},
+            "pool": {"skipped": True, "applied": False},
+            "parking_aligned": True,
+        },
+    )
+    assert book["fresh"] is False
+    assert book["orders"] == []
+    assert book["idleReason"] == "自选池运行被跳过"
+    assert book["health"]["pool"]["skipped"] is True
 
 
 def test_operator_book_route_shape(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -204,6 +276,8 @@ def test_operator_book_route_shape(monkeypatch: pytest.MonkeyPatch) -> None:
         "health",
     }
     assert body["book"] == "homeport_m30"
-    assert body["health"] == {}
+    assert body["orders"][0]["symbol"] == "ETF:511260"
+    assert body["health"]["panel1430"]["ok"] is True
+    assert body["health"]["paperLog"]["date"] == "2026-12-10"
     assert body["scoreboard"]["regimeTarget"]["target"] == "starport"
     assert "side" not in body["scoreboard"]["regimeTarget"]

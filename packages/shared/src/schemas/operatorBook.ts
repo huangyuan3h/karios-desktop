@@ -32,6 +32,33 @@ export const OperatorBookScoreboardSchema = z.object({
 });
 export type OperatorBookScoreboard = z.infer<typeof OperatorBookScoreboardSchema>;
 
+const ChainItemSchema = z.object({
+  ok: z.boolean(),
+  detail: z.string(),
+});
+
+/** Close-chain health. A failed item clears `orders`; it is not a trade. */
+export const OperatorBookHealthSchema = z
+  .object({
+    panel1430: ChainItemSchema.extend({
+      date: z.string().nullable(),
+      coverage: z.number().nullable(),
+      minCoverage: z.number(),
+    }),
+    pool: ChainItemSchema.extend({
+      skipped: z.boolean(),
+      applied: z.boolean(),
+    }),
+    parking: ChainItemSchema.extend({
+      aligned: z.boolean(),
+    }),
+    paperLog: ChainItemSchema.extend({
+      date: z.string().nullable(),
+    }),
+  })
+  .strict();
+export type OperatorBookHealth = z.infer<typeof OperatorBookHealthSchema>;
+
 export const OperatorBookSchema = z.object({
   ok: z.boolean(),
   book: z.literal('homeport_m30'),
@@ -41,7 +68,7 @@ export const OperatorBookSchema = z.object({
   orders: z.array(OperatorBookOrderSchema),
   scoreboard: OperatorBookScoreboardSchema,
   nextReview: z.enum(['2026-12-15', '2027-02-15', '2027-05-15']),
-  health: z.object({}).strict(),
+  health: OperatorBookHealthSchema,
 });
 export type OperatorBook = z.infer<typeof OperatorBookSchema>;
 
