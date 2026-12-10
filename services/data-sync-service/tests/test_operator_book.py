@@ -1,0 +1,209 @@
+"""OPT-249: the operator book stays on homeport M30 and goes idle when the log is stale."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from data_sync_service.main import app
+from data_sync_service.service import operator_book as ob
+
+SESSIONS = ["2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"]
+HOMEPORT = [
+    {
+        "symbol": "ETF:511260",
+        "side": "SELL",
+        "to": "逆回购",
+        "reason": "峰值回撤触发",
+        "executeHint": "次日开盘卖出",
+        "px": 135.9,
+    }
+]
+CHOICE = [
+    {
+        "date": "2026-12-10",
+        "live_nav": "1.002",
+        "m30_follow_nav": "0.998",
+        "two_state_nav": "0.951",
+        "harbor_nav": "0.934",
+        "h2a25_nav": "0.925",
+    }
+]
+REGIME = {"target": "starport", "state": "bear", "targetLabel": "星港 0.2", "side": "BUY"}
+
+
+def _paper(day: str) -> list[dict[str, str]]:
+    return [{"date": day, "nav": "0.951", "m30_nav": "0.998", "h2a25_nav": "0.925"}]
+
+
+def _book(day: str, **kwargs: Any) -> dict[str, Any]:
+    return ob.build_operator_book(
+        today="2026-12-10",
+        as_of="2026-12-10",
+        sessions=SESSIONS,
+        paper_rows=_paper(day),
+        choice_rows=CHOICE,
+        adjustments=HOMEPORT,
+        regime=REGIME,
+        **kwargs,
+    )
+
+
+def test_fresh_book_matches_homeport_list() -> None:
+    book = _book("2026-12-10", capital=100_000)
+    assert book["book"] == "homeport_m30"
+    assert book["fresh"] is True
+    assert book["orders"] == [
+        {
+            "symbol": "ETF:511260",
+            "side": "SELL",
+            "pct": None,
+            "lots": None,
+            "deadline": "次日开盘卖出",
+            "reasonCode": "parking_trail_exit",
+        }
+    ]
+    assert book["scoreboard"]["h2a25"]["nav"] == pytest.approx(0.925)
+    assert book["scoreboard"]["twoState"]["nav"] == pytest.approx(0.951)
+    assert book["scoreboard"]["live"]["nav"] == pytest.approx(1.002)
+    assert set(book["scoreboard"]["regimeTarget"]) == {"target", "state", "label"}
+    assert book["nextReview"] == "2026-12-15"
+    assert book["health"] == {}
+
+
+def test_three_sessions_behind_is_not_tradable() -> None:
+    book = _book("2026-12-07")
+    assert book["fresh"] is False
+    assert book["orders"] == []
+    assert book["idleReason"]
+    assert "3" in book["idleReason"]
+    assert book["scoreboard"]["harbor"]["nav"] == pytest.approx(0.934)
+
+
+def test_two_sessions_behind_stays_fresh() -> None:
+    book = _book("2026-12-08")
+    assert book["fresh"] is True
+    assert book["orders"][0]["symbol"] == "ETF:511260"
+
+
+def test_lots_when_capital_and_price_are_known() -> None:
+    orders = ob.orders_from_adjustments(
+        [{"symbol": "ETF:511260", "side": "BUY", "pct": 10, "px": 10, "reason": "闲置现金停车"}],
+        capital=100_000,
+    )
+    assert orders[0]["lots"] == 1000
+    assert orders[0]["reasonCode"] == "parking_entry"
+
+
+def test_load_ignores_stored_starport(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, str] = {}
+    writes: list[Any] = []
+
+    monkeypatch.setattr(
+        "data_sync_service.api.settings_routes.selected_strategy_mode",
+        lambda: "starport",
+    )
+    monkeypatch.setattr(
+        "data_sync_service.db.app_settings.set_setting",
+        lambda *args, **kwargs: writes.append(args),
+    )
+
+    def _compose(mode: str, **kwargs: Any) -> dict[str, Any]:
+        seen["mode"] = mode
+        seen["day"] = str(kwargs.get("trade_date"))
+        return {"adjustments": HOMEPORT}
+
+    monkeypatch.setattr("data_sync_service.service.daily_adjust.compose_daily_adjust", _compose)
+    monkeypatch.setattr(
+        "data_sync_service.service.regime_switch.get_regime_target",
+        lambda as_of: REGIME,
+    )
+
+    book = ob.load_operator_book(
+        today="2026-12-10",
+        sessions=SESSIONS,
+        paper_rows=_paper("2026-12-10"),
+        choice_rows=CHOICE,
+    )
+    assert seen["mode"] == "homeport"
+    assert book["book"] == "homeport_m30"
+    assert book["orders"][0]["symbol"] == "ETF:511260"
+    assert writes == []
+
+
+def test_missing_instructions_are_not_an_empty_tradable_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "data_sync_service.api.settings_routes.selected_strategy_mode",
+        lambda: "homeport",
+    )
+
+    def _boom(mode: str, **kwargs: Any) -> dict[str, Any]:
+        del mode, kwargs
+        raise RuntimeError("sleeve down")
+
+    monkeypatch.setattr("data_sync_service.service.daily_adjust.compose_daily_adjust", _boom)
+    book = ob.load_operator_book(
+        today="2026-12-10",
+        sessions=SESSIONS,
+        paper_rows=_paper("2026-12-10"),
+        choice_rows=CHOICE,
+        regime=REGIME,
+    )
+    assert book["fresh"] is False
+    assert book["orders"] == []
+    assert book["idleReason"] == "母港指令不可用"
+
+
+def test_calendar_or_log_gap_does_not_invent_orders(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setattr(
+        "data_sync_service.api.settings_routes.selected_strategy_mode",
+        lambda: "homeport",
+    )
+    monkeypatch.setattr(
+        "data_sync_service.service.trade_calendar_utils.last_open_date_on_or_before",
+        lambda day, **kwargs: (_ for _ in ()).throw(RuntimeError("calendar")),
+    )
+    missing = ob._read_csv(tmp_path / "absent.csv")
+    assert missing == []
+    book = ob.load_operator_book(
+        today="2026-12-10",
+        paper_rows=_paper("2026-12-10"),
+        choice_rows=CHOICE,
+        adjustments=HOMEPORT,
+        regime=REGIME,
+    )
+    assert book["fresh"] is False
+    assert book["orders"] == []
+    assert book["idleReason"] == "看不到最近收盘日"
+
+
+def test_operator_book_route_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = _book("2026-12-10")
+    monkeypatch.setattr(
+        "data_sync_service.api.v1_agent_routes.load_operator_book",
+        lambda: payload,
+    )
+    resp = TestClient(app).get("/v1/agent/operator-book")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert set(body) >= {
+        "ok",
+        "book",
+        "asOf",
+        "fresh",
+        "idleReason",
+        "orders",
+        "scoreboard",
+        "nextReview",
+        "health",
+    }
+    assert body["book"] == "homeport_m30"
+    assert body["health"] == {}
+    assert body["scoreboard"]["regimeTarget"]["target"] == "starport"
+    assert "side" not in body["scoreboard"]["regimeTarget"]

@@ -24,7 +24,7 @@
 > 拍板：线上跟随仍是**母港 M30**。2 状态、港湾、H2-a25、实盘偏离都要让人和 agent **看得见、比得了**，但它们不是下单指令。
 > 依据：[`regime-switch-paper-2026-11-15.md`](backtests/stable/regime-switch-paper-2026-11-15.md)（2026-11-16：对照继续记，不改 `/settings/strategy-mode`，不因为某一本影子领先就换跟随）。
 > 12-09 记分板（起点 11-13 = 1.0）：实盘 1.002，跟母港 0.998，2 状态 0.951，港湾 0.934，H2-a25 0.925。这是对照，不是换书的理由。复核日仍是 2026-12-15 / 2027-02-15 / 2027-05-15。
-> 顺序：246（完成）→ 247 → 249 → 248 → 250 → 251。一次一条。不改 S-3 / 停车 / 权重，不接券商。
+> 顺序：246（完成）→ 247（调度已完成，12-15 过程复核待记）→ 249（完成）→ 248 → 250 → 251。一次一条。不改 S-3 / 停车 / 权重，不接券商。
 
 ### OPT-246 [x] 2026-12-10 · 下单只出自母港 M30，对照留在记分板
 
@@ -46,28 +46,9 @@
 
 **验收**：停更两天的副本跑一次任务后，日期连续到最近收盘日；`/settings/strategy-mode` 前后一致。
 
-### OPT-249 [ ] Agent 三个读：母港指令、五列记分板、新鲜度
+### OPT-249 [x] 2026-12-10 · Agent 读母港指令、五列记分板、新鲜度
 
-**ROI**：高。依赖 OPT-246。现有 `/v1/agent/*` 很多，bot 会自己选一本账去执行。本条加一个稳定读，不删旧路由（删除在 OPT-251）。
-
-**做**：一个只读 `GET /v1/agent/operator-book`（名字以实现时的路由风格为准），Zod 在 `packages/shared`：
-
-| 字段 | 含义 |
-|---|---|
-| `book` | 恒为 `homeport_m30` |
-| `asOf` | 指令所依据的交易日 |
-| `fresh` | 指令可以执行则为 true |
-| `orders` | 母港当日指令：标的、方向、占资金比例、整手（有总资金时）、截止时点、原因码。`fresh=false` 时为空，并给 `idleReason` |
-| `scoreboard` | 只读五列：实盘、跟母港、2 状态、港湾、H2-a25 的最近净值与日期；外加本月 regime 目标。无买卖字段 |
-| `nextReview` | `2026-12-15` / `2027-02-15` / `2027-05-15` 中下一个 |
-
-新鲜度先用已有事实：`paper_log.csv` 最后日期落后最近收盘日超过 2 个交易日 → `fresh=false`。14:30 面板和收盘链的其余项留给 OPT-250，本条留出 `health` 空对象即可。
-
-**不做**：写接口（OPT-248）；把记分板列变成订单；在 bot 提示词里改行为（OPT-251）。
-
-**文件**：`service/agent_contract.py` 或旁边的新模块（纯函数可注入日志与母港指令）；`api/v1_agent_routes.py`；`packages/shared/src/schemas/` 新 schema + 导出 + 单测；`tests/test_api.py` 形状断言。
-
-**验收**：设置里的策略档为 `starport` 时，`book` 仍是 `homeport_m30`，`orders` 与母港清单一致，`scoreboard` 仍带星港/H2-a25 净值。日志故意停更 3 个交易日时 `fresh=false` 且 `orders=[]`。
+`GET /v1/agent/operator-book` 恒为 `homeport_m30`。`paper_log` 落后最近收盘日超过 2 个交易日则 `fresh=false` 且 `orders=[]`。`health` 仍是空对象。详见 [`archive/2026-12-10-opt-249-operator-book.md`](archive/2026-12-10-opt-249-operator-book.md)。
 
 ### OPT-248 [ ] 确认、改单、不跟，写进现有的两本账
 
