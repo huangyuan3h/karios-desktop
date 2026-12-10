@@ -102,7 +102,9 @@ class OperatorBookConfirmBody(BaseModel):
         default=None,
         description="Harbor return when paper_log has no harbor column. Omitted means 0.",
     )
-    sessionClosed: bool = Field(default=True, description="False before the close: both returns are 0.")
+    sessionClosed: bool = Field(
+        default=True, description="False before the close: both returns are 0."
+    )
     rateKnown: bool = Field(
         default=True,
         description="False when the repo rate is missing: both returns are 0.",
