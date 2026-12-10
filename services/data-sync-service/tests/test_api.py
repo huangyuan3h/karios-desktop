@@ -513,3 +513,46 @@ def test_timeline_endpoint_carries_all_legs_for_every_strategy(monkeypatch) -> N
             "satPositions",
         }, strategy
     assert seen == {"harbor", "homeport", "starport", "starship", "twin_star"}
+
+
+def test_operator_book_endpoint_shape(monkeypatch) -> None:
+    """GET /v1/agent/operator-book is the homeport book plus a scoreboard."""
+    payload = {
+        "ok": True,
+        "book": "homeport_m30",
+        "asOf": "2026-12-10",
+        "fresh": True,
+        "idleReason": None,
+        "orders": [
+            {
+                "symbol": "ETF:511260",
+                "side": "SELL",
+                "pct": None,
+                "lots": None,
+                "deadline": "次日开盘卖出",
+                "reasonCode": "parking_trail_exit",
+            }
+        ],
+        "scoreboard": {
+            "live": {"nav": 1.002, "date": "2026-12-10"},
+            "followM30": {"nav": 0.998, "date": "2026-12-10"},
+            "twoState": {"nav": 0.951, "date": "2026-12-10"},
+            "harbor": {"nav": 0.934, "date": "2026-12-10"},
+            "h2a25": {"nav": 0.925, "date": "2026-12-10"},
+            "regimeTarget": {"target": "starport", "state": "bear", "label": "星港 0.2"},
+        },
+        "nextReview": "2026-12-15",
+        "health": {},
+    }
+    monkeypatch.setattr(
+        "data_sync_service.api.v1_agent_routes.load_operator_book",
+        lambda: payload,
+    )
+    client = TestClient(app)
+    resp = client.get("/v1/agent/operator-book")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["book"] == "homeport_m30"
+    assert body["orders"][0]["symbol"] == "ETF:511260"
+    assert body["scoreboard"]["h2a25"]["nav"] == 0.925
+    assert body["health"] == {}

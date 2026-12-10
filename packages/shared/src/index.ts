@@ -16,5 +16,6 @@ export * from './schemas/factorVault';
 export * from './schemas/fleet';
 export * from './schemas/strategyCatalog';
 export * from './schemas/regimeTarget';
+export * from './schemas/operatorBook';
 export * from './schemas/userTrades';
 export * from './schemas/factors';

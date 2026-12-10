@@ -2,6 +2,7 @@
 
 | Endpoint                                | Purpose |
 |-----------------------------------------|---------|
+| GET  /v1/agent/operator-book            | Homeport M30 orders, scoreboard, freshness |
 | GET  /v1/agent/decision-contract        | One stable JSON for the decision agent |
 | GET  /v1/agent/judgment-brief           | Full judgment pack (contract + market + backtest) |
 | GET  /v1/agent/judgment-brief.md        | Same payload as compact Markdown (Sync & Copy) |
@@ -57,6 +58,7 @@ from data_sync_service.service.factor_system import (
     build_factor_system,
     render_factor_system_markdown,
 )
+from data_sync_service.service.operator_book import load_operator_book
 from data_sync_service.service.trade_calendar_utils import shanghai_today_iso
 
 router = APIRouter(
@@ -64,6 +66,19 @@ router = APIRouter(
     tags=["v1:agent"],
     dependencies=[Depends(require_api_key)],
 )
+
+
+@router.get(
+    "/operator-book",
+    summary="Executable 母港 M30 book, plus a read-only five-column scoreboard.",
+)
+def get_operator_book() -> dict[str, Any]:
+    """Orders are always homeport_m30. The scoreboard cannot place a trade.
+
+    ``fresh=false`` means do nothing today (empty ``orders`` and ``idleReason``).
+    ``health`` is reserved for the close-chain checks (OPT-250).
+    """
+    return load_operator_book()
 
 
 class OverlayBody(BaseModel):
