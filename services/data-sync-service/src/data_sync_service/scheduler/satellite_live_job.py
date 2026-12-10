@@ -94,10 +94,8 @@ def run() -> dict:
             )
         else:
             logger.warning("satellite_live_panel not persisted: %s", note)
-        # D) 14:30 今日调整 must fire on every trading day for the SELECTED
-        # mode, including harbor/homeport (the panel is satellite-only). This
-        # runs even when the satellite snapshot is incomplete; for satellite
-        # modes the composer says the panel is missing instead of going silent.
+        # D) 14:30 今日调整 fires for the order book (母港 M30), even when the
+        # satellite snapshot is incomplete. The stored strategy mode is not read.
         _emit_action(panel if saved else {"tradeDate": panel.get("tradeDate")})
         return {"ok": saved, "panel": panel, "note": note}
     except Exception as exc:  # noqa: BLE001
@@ -110,16 +108,14 @@ def run() -> dict:
 
 
 def _emit_action(panel: dict) -> None:
-    """Push today's 14:30 「今日调整」 for the strategy the user selected (OPT-223).
+    """Push today's 14:30 「今日调整」 for the order book (母港 M30, OPT-246).
 
-    Originally only SATELLITE_MODES emitted; default/live is ``homeport``, so
-    Harbor parking trail exits never reached Bark. Now every selected mode
-    gets a daily adjust payload (empty day = 「今日无需调整」). Delivered
-    through the webhook (Bark) path and read by the in-app notification
-    aggregator. A push failure must never fail the snapshot job.
+    The stored strategy mode and the month-end regime target do not change
+    this push. Empty day = 「今日无需调整」. Delivered through the webhook
+    (Bark) path. A push failure must never fail the snapshot job.
     """
     try:
-        from data_sync_service.api.settings_routes import selected_strategy_mode
+        from data_sync_service.api.settings_routes import order_book_mode
         from data_sync_service.db.webhook import emit_event
         from data_sync_service.service.daily_adjust import (
             compose_daily_adjust,
@@ -127,7 +123,7 @@ def _emit_action(panel: dict) -> None:
         )
         from data_sync_service.service.satellite_actions import SATELLITE_MODES
 
-        mode = selected_strategy_mode()
+        mode = order_book_mode()
         trade_date = str(panel.get("tradeDate") or "")[:10]
         if not trade_date:
             from data_sync_service.service.trade_calendar_utils import shanghai_today_iso

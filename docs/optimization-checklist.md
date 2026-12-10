@@ -1,7 +1,8 @@
 # Karios Desktop 优化 Checklist
 
-> 工程执行栈（OPT-xxx）：架构 / 性能 / 兼容 / 工程债怎么做。编号已扩展至 `OPT-243`（重号见文末）。
-> **正文 5 条未完成 + 3 条冬眠**；已完成 117 条按天归档 [`archive/`](archive/)（见文末索引表）。
+> 工程执行栈（OPT-xxx）：架构 / 性能 / 兼容 / 工程债怎么做。编号已扩展至 `OPT-251`。
+> **本轮只做下面的 OPT-246–251**（2026-12-10，ROI 高）。清单里更早的未完成项（OPT-163 / 167 / 168 / 169 / 170 / 186 / 213 / 227 / 228 / 231）本轮不动。
+> 已完成条目按天归档 [`archive/`](archive/)。
 
 ---
 
@@ -15,6 +16,110 @@
 ### Agent 任务模板（见仓库根 AGENTS.md → Scoped optimization tasks；本文件只补一条）
 
 > 开独立会话，把对应章节整段粘贴为 scope；只改列出的文件范围；更新状态；补测试；不扩 scope。
+
+---
+
+## 本轮（OPT-246–251 · 2026-12-10）
+
+> 拍板：线上跟随仍是**母港 M30**。2 状态、港湾、H2-a25、实盘偏离都要让人和 agent **看得见、比得了**，但它们不是下单指令。
+> 依据：[`regime-switch-paper-2026-11-15.md`](backtests/stable/regime-switch-paper-2026-11-15.md)（2026-11-16：对照继续记，不改 `/settings/strategy-mode`，不因为某一本影子领先就换跟随）。
+> 12-09 记分板（起点 11-13 = 1.0）：实盘 1.002，跟母港 0.998，2 状态 0.951，港湾 0.934，H2-a25 0.925。这是对照，不是换书的理由。复核日仍是 2026-12-15 / 2027-02-15 / 2027-05-15。
+> 顺序：246（完成）→ 247 → 249 → 248 → 250 → 251。一次一条。不改 S-3 / 停车 / 权重，不接券商。
+
+### OPT-246 [x] 2026-12-10 · 下单只出自母港 M30，对照留在记分板
+
+操作卡、Bark、站内通知固定 `order_book_mode()`（`homeport` / `homeport_m30`）。月末目标不再 PUT 到策略设置。记分板与回测页保留。详见 [`archive/2026-12-10-opt-246-order-book.md`](archive/2026-12-10-opt-246-order-book.md)。
+
+### OPT-247 [ ] 2 状态纸面日志自动补齐，并守住 12-15 过程复核
+
+**ROI**：最高。`paper_log.csv` 只靠手工跑 `scripts/regime_switch_paper.py --append`，没有调度。断一天，12-15 的「日志连续」就失败。
+
+**做**：
+
+1. 工作日收盘后调度该脚本的补齐（幂等，从最后一行补到最近一个已收盘交易日）。失败只记任务记录，不打电话、不改设置、不下单。
+2. 任务注册进 `SYNC_JOB_TYPES` 与调度目录。补跑守卫放在时间线可用之后。
+3. 12-15 当天只出过程结论，写进本条完成记录：切换是否只有月末、日志有无缺口、这一月 2 状态相对母港差多少。不改跟随。标准用 paper 计划 §6 的 1–3 条。
+
+**不做**：改写 `choice_paper_log.csv` 的实盘列（OPT-248）；用这一个月的净值换跟随；重写脚本的数据库连接方式。
+
+**文件**：`scripts/regime_switch_paper.py`（补齐可被任务调用、测试可注入路径）；新建 `scheduler/*regime_paper*`；`scheduler/__init__.py` 的注册与 EOD 补跑；`api/sync_routes.py` 的 `SYNC_JOB_TYPES`；`packages/shared` 里调度目录若列了任务名则加一行。测试：临时 CSV 上补一天、重复跑不重复插行、任务不调用 settings 写入。
+
+**验收**：停更两天的副本跑一次任务后，日期连续到最近收盘日；`/settings/strategy-mode` 前后一致。
+
+### OPT-249 [ ] Agent 三个读：母港指令、五列记分板、新鲜度
+
+**ROI**：高。依赖 OPT-246。现有 `/v1/agent/*` 很多，bot 会自己选一本账去执行。本条加一个稳定读，不删旧路由（删除在 OPT-251）。
+
+**做**：一个只读 `GET /v1/agent/operator-book`（名字以实现时的路由风格为准），Zod 在 `packages/shared`：
+
+| 字段 | 含义 |
+|---|---|
+| `book` | 恒为 `homeport_m30` |
+| `asOf` | 指令所依据的交易日 |
+| `fresh` | 指令可以执行则为 true |
+| `orders` | 母港当日指令：标的、方向、占资金比例、整手（有总资金时）、截止时点、原因码。`fresh=false` 时为空，并给 `idleReason` |
+| `scoreboard` | 只读五列：实盘、跟母港、2 状态、港湾、H2-a25 的最近净值与日期；外加本月 regime 目标。无买卖字段 |
+| `nextReview` | `2026-12-15` / `2027-02-15` / `2027-05-15` 中下一个 |
+
+新鲜度先用已有事实：`paper_log.csv` 最后日期落后最近收盘日超过 2 个交易日 → `fresh=false`。14:30 面板和收盘链的其余项留给 OPT-250，本条留出 `health` 空对象即可。
+
+**不做**：写接口（OPT-248）；把记分板列变成订单；在 bot 提示词里改行为（OPT-251）。
+
+**文件**：`service/agent_contract.py` 或旁边的新模块（纯函数可注入日志与母港指令）；`api/v1_agent_routes.py`；`packages/shared/src/schemas/` 新 schema + 导出 + 单测；`tests/test_api.py` 形状断言。
+
+**验收**：设置里的策略档为 `starport` 时，`book` 仍是 `homeport_m30`，`orders` 与母港清单一致，`scoreboard` 仍带星港/H2-a25 净值。日志故意停更 3 个交易日时 `fresh=false` 且 `orders=[]`。
+
+### OPT-248 [ ] 确认、改单、不跟，写进现有的两本账
+
+**ROI**：高。依赖 OPT-249 的读形状。实盘与「完全跟母港」的差已经是测量对象（不追原油回买）。`choice_paper_log.csv` 目前没有代码写入方。
+
+**做**：
+
+1. 一个写：`POST /v1/agent/operator-book/confirm`，状态只允许 `confirmed` / `amended` / `deferred` / `rejected`。同一天再确认覆盖当天记录，不插第二行。
+2. 建议与决定写入已有 `decision_actions`（`agent_daily_confirm`，`kind=daily_confirm`）。不新开第五本账。
+3. `choice_paper_log.csv` 由这段代码补齐：`live_*` 来自确认后的持仓，`m30_follow_*` 来自母港指令若被执行，`two_state` / `harbor` / `h2a25` 与 `paper_log.csv` 同源。缺利率或未收盘则记 0 并在 `note` 写明，不编造。
+4. 确认不得修改仓位规则、止损、权重、`/settings/strategy-mode`。
+
+**不做**：bot 在未收到确认时自行记账；把拒绝的单子做成成交；改 paper 计划里的 5pt / 6 个月标准。
+
+**文件**：`service/agent_daily_confirm.py`；`choice_paper` 的纯函数（可放在 `scripts/regime_switch_paper.py` 旁的可测模块，任务与 API 共用）；`api/v1_agent_routes.py`；shared schema。测试用临时 CSV 与假 symbol，不碰 `data/backtest_reports/regime_paper/` 里的真实日志。
+
+**验收**：确认「不跟原油」后，选择账的 `live` 与 `m30_follow` 分叉，2 状态列仍等于当日 `paper_log`；再 POST 一次不产生第二行；settings 不变。
+
+### OPT-250 [ ] 收盘链健康写进同一份合同
+
+**ROI**：高。依赖 OPT-249。这不是 OPT-170 那块独立健康大屏。
+
+**做**：`GET /v1/agent/operator-book` 的 `health` 填上：14:30 面板日期与覆盖率是否达到当日全市场门槛、自选池是否来自一次 `skipped=false` 且已应用的运行、停车镜像是否对齐、`paper_log` 最后日期。任一项失败 → `fresh=false`，`idleReason` 写该项，`orders=[]`。人看的母港操作卡在同一条件显示「今日不动作」和同一句原因。
+
+**不做**：新的健康页面；放宽 `MIN_BREADTH_COVERAGE`；失败时改走记分板上的另一本书。
+
+**文件**：只扩展 OPT-249 的响应组装与操作卡的空状态。测试覆盖「面板日期不是今天」「池子运行被跳过」两条，`orders` 必须为空。
+
+**验收**：与 OPT-249 的 schema 兼容（只把 `health` 从空对象填实）。旧客户端忽略未知字段仍能读 `book` 与 `orders`。
+
+### OPT-251 [ ] Bot 说明书改指这份合同
+
+**ROI**：高。依赖 OPT-249、OPT-248。8 月 cookbook 仍教 bot 拉自选和 explain；下游提示词要求模型自己组织战情。对比可以读 `scoreboard`，不能从对比里发明订单。
+
+**做**：
+
+1. `apps/ai-service` 里给决策用的系统说明改为：只执行 `operator-book.orders`；`fresh=false` 就说今日不动作；`scoreboard` 只用于回答「哪本账更高/更稳」；改跟随必须人在复核日按 paper 计划决定。权威顺序：冻结出场 → 母港当日指令 → 人已确认的覆盖 → 记分板 → 对话。
+2. `docs/integrations/ai-agent-cookbook.md` 顶部加「bot 日常只调 operator-book 的读和确认」；原来的四个业务端点标成原料，不是下单依据。
+3. `docs/modules/downstream-ai-prompt.md` 的权威层级与上面一致。角色口吻不在本条重写。
+
+**不做**：删除 `/v1/explain` 等旧路由；把提示词改成新的长角色文；在说明书里建议换到 H2-a25 或 2 状态。
+
+**验收**：提示词与 cookbook 的下单段落能指出 `GET/POST /v1/agent/operator-book`；其中写明五列记分板不可执行。ai-service 类型检查通过。
+
+### 本轮明确不做
+
+| 项 | 原因 |
+|---|---|
+| OPT-163 pyright 棘轮、OPT-167 索引、OPT-168 依赖升级 | ROI 低于上面六条 |
+| OPT-169 视觉重做、OPT-170 独立健康大屏 | 健康信息已收进 OPT-250 |
+| OPT-186 / OPT-228 另一套卫星 paper、OPT-213 门控工具、OPT-227 记分卡重跑、OPT-231 星舰接线 | 不增加今天的执行正确性 |
+| 新策略、改母港权重、现在把跟随改成 2 状态或 H2-a25、接券商 | 复核日之前跟随保持母港 M30 |
 
 ---
 

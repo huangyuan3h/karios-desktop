@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 
+from data_sync_service.api.settings_routes import order_book_mode
 from data_sync_service.service.notifications import build_notifications
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
@@ -20,8 +21,9 @@ router = APIRouter(prefix="/api/notifications", tags=["notifications"])
 def notifications_list(mode: str = Query("single_track")) -> dict[str, Any]:
     """Actionable notifications (high first).
 
-    ``mode`` = the UI's selected strategy (drives the OPT-223 satellite action
-    item); the legacy ``single_track`` value keeps the S-3 pyramid/recon feed.
-    Each item: id/type/severity/title/detail/anchor/lane/book/createdAt.
+    The ``mode`` query is ignored for order copy (OPT-246). Trade items follow
+    ``order_book_mode()`` (母港 M30), not the stored strategy and not the
+    regime scoreboard. Each item: id/type/severity/title/detail/anchor/lane/book/createdAt.
     """
-    return {"ok": True, "items": build_notifications(mode)}
+    del mode  # accepted so old clients keep working; it must not select a book
+    return {"ok": True, "items": build_notifications(order_book_mode())}

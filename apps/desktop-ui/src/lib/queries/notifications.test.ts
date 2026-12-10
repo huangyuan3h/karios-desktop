@@ -12,6 +12,8 @@ import { useQuery } from '@tanstack/react-query';
 
 import { apiGetJson } from '@/lib/api/client';
 
+import { ORDER_BOOK_MODE } from '@/lib/strategy-settings';
+
 import { useNotificationsQuery } from './notifications';
 
 const mockedApiGetJson = vi.mocked(apiGetJson);
@@ -38,10 +40,12 @@ describe('useNotificationsQuery', () => {
     expect(String(mockedApiGetJson.mock.calls[0][0])).toBe('/api/notifications?mode=starship');
   });
 
-  it('falls back to the stored mode when the caller does not pass one', async () => {
+  it('falls back to the order book, ignoring a stored strategy mode', async () => {
     window.localStorage.setItem('karios.strategyMode.v2', JSON.stringify('twin_star'));
     useNotificationsQuery(true);
     await lastOptions().queryFn();
-    expect(String(mockedApiGetJson.mock.calls[0][0])).toBe('/api/notifications?mode=twin_star');
+    expect(String(mockedApiGetJson.mock.calls[0][0])).toBe(
+      `/api/notifications?mode=${ORDER_BOOK_MODE}`,
+    );
   });
 });

@@ -71,10 +71,11 @@ def watchlist_rs_ranks(
 def watchlist_regime_target(
     as_of: str | None = Query(None, description="Inclusive YYYY-MM-DD; default today."),
 ) -> dict:
-    """Auto regime target for the Watchlist page (2-state, read-only).
+    """Month-end 2-state scoreboard (read-only, OPT-246).
 
-    Month-end rule: 000300 > MA200 -> starship_robust (H2-a25); else starport.
-    The page uses this instead of the manual strategy selector.
+    000300 > MA200 -> starship_robust (H2-a25); else starport. This route
+    never writes settings and never selects the order book (that book is
+    母港 M30).
     """
     from data_sync_service.service.regime_switch import get_regime_target
 

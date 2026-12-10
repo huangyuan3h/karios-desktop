@@ -45,7 +45,7 @@
 
 | 清单 | 命名 | 适用范围 | 状态 |
 |------|------|----------|------|
-| [`optimization-checklist.md`](./optimization-checklist.md) | `OPT-001` ~ `OPT-242` | 架构 / 性能 / 兼容 / 工程债 | 滚动维护（最新 OPT-242 H2-a25 canonical 收敛） |
+| [`optimization-checklist.md`](./optimization-checklist.md) | `OPT-001` ~ `OPT-251` | 架构 / 性能 / 兼容 / 工程债 | 滚动维护（本轮只做 OPT-246–251：母港下单 + 策略对照记分板） |
 | [`trading-improvement-checklist.md`](./trading-improvement-checklist.md) | `TIP-001` ~ `TIP-015`、`V6.2-*`、`V6.3-*`、`V6.4-*`、`V7.0-*` | 业务规则校准 / 交易闸 | 滚动维护（最新 TIP-015 决策 Agent 闭环；已归档至 archive/ 的见 todo.md `沉淀`表） |
 
 **已完成项归档**：每批完成的 OPT/TIP 按天归档到 [`archive/`](./archive/)（见 archive/README.md

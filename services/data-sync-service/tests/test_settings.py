@@ -99,3 +99,13 @@ class TestSettingsRoute:
         assert sr.get_strategy_mode() == {"ok": True, "mode": "homeport"}
         assert sr.selected_strategy_mode() == "homeport"
         assert seen["default"] == "homeport"
+
+    def test_order_book_ignores_stored_mode(self, monkeypatch) -> None:
+        """OPT-246: a stored starport/harbor value must not become the order book."""
+        from data_sync_service.api import settings_routes as sr
+
+        monkeypatch.setattr(sr.app_settings, "get_setting", lambda key, default=None: "starport")
+        assert sr.selected_strategy_mode() == "starport"
+        assert sr.order_book_mode() == "homeport"
+        assert sr.ORDER_BOOK_MODE == "homeport"
+        assert sr.ORDER_TIMELINE == "homeport_m30"

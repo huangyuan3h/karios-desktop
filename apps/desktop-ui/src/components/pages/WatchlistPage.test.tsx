@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { WatchlistPage } from './WatchlistPage';
 
 const mocks = vi.hoisted(() => ({
-  pushMode: vi.fn(),
   regime: {
     data: { ok: true, target: 'starport', targetLabel: '星港 0.2' },
     isLoading: false,
@@ -75,16 +74,12 @@ vi.mock('@/lib/queries/watchlist', () => ({
   useWatchlistRegimeTargetQuery: () => mocks.regime,
   useWatchlistRsRanksQuery: () => ({ data: { ranks: {} } }),
 }));
-vi.mock('@/lib/strategy-settings', () => ({
-  pushStrategyModeToServer: mocks.pushMode,
-}));
 
-describe('WatchlistPage auto regime', () => {
-  it('passes the auto target to PortfolioHealthCard and mirrors it to the server', () => {
+describe('WatchlistPage order book', () => {
+  it('keeps the order card on 母港 while the regime target stays on the scoreboard', () => {
     render(<WatchlistPage />);
-    expect(screen.getByTestId('health-mode').textContent).toBe('starport');
+    expect(screen.getByTestId('health-mode').textContent).toBe('homeport');
     expect(screen.getByTestId('regime-auto-card-mock').textContent).toBe('starport');
-    expect(mocks.pushMode).toHaveBeenCalledWith('starport');
     expect(screen.queryByTestId('strategy-mode-bar')).toBeNull();
   });
 });

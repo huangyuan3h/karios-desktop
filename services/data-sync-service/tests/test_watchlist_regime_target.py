@@ -134,6 +134,23 @@ def test_api_fails_open_when_service_raises(monkeypatch: pytest.MonkeyPatch) -> 
     assert payload["rule"].startswith("月末确认")
 
 
+def test_regime_route_does_not_write_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OPT-246: the scoreboard route is read-only."""
+    writes: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        "data_sync_service.db.app_settings.set_setting",
+        lambda *args, **_kwargs: writes.append(args),
+    )
+    _patch_bars(monkeypatch, _bars(date(2026, 10, 30), 400, rising=False))
+    client = TestClient(app)
+
+    resp = client.get("/watchlist/regime-target?as_of=2026-11-13")
+
+    assert resp.status_code == 200
+    assert resp.json()["target"] == "starport"
+    assert writes == []
+
+
 def test_api_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_bars(monkeypatch, _bars(date(2026, 10, 30), 400, rising=True))
     client = TestClient(app)

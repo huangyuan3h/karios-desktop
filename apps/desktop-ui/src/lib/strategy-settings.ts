@@ -35,6 +35,8 @@ export const STRATEGY_MODES: readonly StrategyMode[] = [
  * Display/push only — the selected mode does not rewire order execution.
  */
 export const DEFAULT_STRATEGY_MODE: StrategyMode = 'homeport';
+/** Book that produces orders (OPT-246). Not the stored mode, not the regime target. */
+export const ORDER_BOOK_MODE: StrategyMode = 'homeport';
 
 export const STRATEGY_MODE_LABELS: Record<StrategyMode, string> = {
   harbor: '港湾',

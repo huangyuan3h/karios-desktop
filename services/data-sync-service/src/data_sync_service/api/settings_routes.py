@@ -1,12 +1,10 @@
 """Cross-layer settings API (OPT-223, 2026-09-17).
 
-The backend ``app_settings`` value is the **live source of truth** for the
-selected strategy mode (jobs, Bark, the judgment brief and the agent all read
-``selected_strategy_mode()``). The UI hydrates from ``GET`` on load and only
-``PUT``s when the user explicitly changes the mode in the settings panel
-(2026-11-12: a mount-time PUT from a stale localStorage value used to overwrite
-a backend-confirmed mode). State-changing PUTs are covered by
-``LocalOriginGuardMiddleware`` like every other local endpoint.
+``app_settings.strategy_mode`` is the stored research/display selection.
+Order copy does **not** read it (OPT-246): the watchlist card, Bark and the
+in-app notification feed use ``order_book_mode()``, which is fixed to 母港
+M30. A regime target must not PUT this setting. State-changing PUTs are
+covered by ``LocalOriginGuardMiddleware`` like every other local endpoint.
 """
 
 from __future__ import annotations
@@ -31,9 +29,12 @@ STRATEGY_MODES = (
     "twin_star",
 )
 # User decision 2026-10-04 (unify): 母港 M30 (homeport) is the baseline and
-# default everywhere. 星舰 B stays selectable as observation. The selected
-# mode still does not rewire order execution.
+# default everywhere. 星舰 B stays selectable as observation.
 DEFAULT_STRATEGY_MODE = "homeport"
+# OPT-246: the book that produces orders. Independent of the stored mode and
+# of the month-end regime target (that target is a scoreboard only).
+ORDER_BOOK_MODE = "homeport"
+ORDER_TIMELINE = "homeport_m30"
 
 
 class StrategyModeBody(BaseModel):
@@ -54,6 +55,11 @@ def put_strategy_mode(body: StrategyModeBody) -> dict[str, Any]:
 
 
 def selected_strategy_mode() -> str:
-    """Mode for background copy; falls back to the UI default (母港M30)."""
+    """Stored research/display mode. Not the order book (see ``order_book_mode``)."""
     mode = app_settings.get_setting(STRATEGY_MODE_KEY, DEFAULT_STRATEGY_MODE)
     return str(mode) if mode in STRATEGY_MODES else DEFAULT_STRATEGY_MODE
+
+
+def order_book_mode() -> str:
+    """Strategy whose instructions may be executed. Always 母港 M30."""
+    return ORDER_BOOK_MODE

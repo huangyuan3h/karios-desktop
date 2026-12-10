@@ -326,13 +326,13 @@ def test_route_ok(monkeypatch) -> None:
     r = TestClient(app).get("/api/notifications")
     assert r.status_code == 200
     assert r.json()["items"][0]["severity"] == "high"
-    # OPT-223: the UI's selected strategy is forwarded (default legacy mode).
-    assert calls == [(("single_track",), {})]
+    # OPT-246: the query mode is ignored; orders follow the fixed book.
+    assert calls == [(("homeport",), {})]
 
     calls.clear()
     r2 = TestClient(app).get("/api/notifications?mode=starship")
     assert r2.status_code == 200
-    assert calls == [(("starship",), {})]
+    assert calls == [(("homeport",), {})]
 
 
 def test_build_notifications_includes_recon(monkeypatch) -> None:

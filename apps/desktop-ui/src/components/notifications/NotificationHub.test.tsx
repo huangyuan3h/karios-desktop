@@ -43,6 +43,7 @@ const ITEMS = [
 
 beforeEach(() => {
   localStorage.clear();
+  localStorage.setItem('karios.strategyMode.v2', JSON.stringify('starport'));
   apiGetJson.mockReset();
   apiGetJson.mockResolvedValue({ ok: true, items: ITEMS });
 });
@@ -51,7 +52,7 @@ describe('NotificationHub', () => {
   it('shows a toast for new high-severity items and jumps to watchlist on click', async () => {
     renderHub();
     await waitFor(() => expect(apiGetJson).toHaveBeenCalled());
-    // OPT-223/242: the feed follows the selected strategy (default 母港M30).
+    // OPT-246: a stored starport mode must not select the order feed.
     expect(String(apiGetJson.mock.calls[0]?.[0])).toContain('mode=homeport');
     expect(await screen.findByText(/接近止损线/)).toBeDefined();
     expect(screen.getByText(/点击查看/)).toBeDefined();
