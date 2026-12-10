@@ -52,6 +52,7 @@ from data_sync_service.scheduler import (
     paper_s3_intake_job,
     paper_trading_intake_job,
     paper_trading_update_job,
+    regime_paper_job,
     research_report_job,
     risk_state_sync_job,
     rolling_oos_job,
@@ -481,6 +482,14 @@ def create_scheduler() -> BackgroundScheduler:
         id=strategy_alerts_job.JOB_ID,
         replace_existing=True,
     )
+    # 2-state paper log (weekdays 19:25 — after the close-fed timelines exist).
+    # Scoreboard only: no orders, no settings write, failure does not page.
+    scheduler.add_job(
+        regime_paper_job.run,
+        regime_paper_job.build_trigger(),
+        id=regime_paper_job.JOB_ID,
+        replace_existing=True,
+    )
     # Track 3: Morning Brief (AM 08:30 + PM 12:30 Asia/Shanghai, weekdays)
     scheduler.add_job(
         lambda: morning_brief_job.run(brief_type="morning"),
@@ -757,3 +766,12 @@ def catchup_missed_eod_chain() -> None:
             bar_5min_job.run()
         except Exception:  # noqa: BLE001
             logger.warning("eod chain catchup: bar_5min_close run failed", exc_info=True)
+    # regime_paper_append cron: 19:25 — after factor_live (19:00) has been
+    # able to warm the frozen timelines this log reads. 19:30 avoids racing
+    # the normal fire. Idempotent: dates already in the CSV are skipped.
+    if (now.hour, now.minute) >= (19, 30) and not already("regime_paper_append"):
+        logger.info("eod chain catchup: regime_paper_append missed (restart) — re-running")
+        try:
+            regime_paper_job.run()
+        except Exception:  # noqa: BLE001
+            logger.warning("eod chain catchup: regime_paper_append run failed", exc_info=True)

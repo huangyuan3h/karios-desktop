@@ -46,14 +46,19 @@ def record_failure(
     error: BaseException | str,
     *,
     last_ts_code: str | None = None,
+    notify: bool = True,
 ) -> None:
-    """Record a failed cron run. Never raises (record path must not crash jobs)."""
+    """Record a failed cron run. Never raises (record path must not crash jobs).
+
+    ``notify=False`` still writes ``sync_job_record`` but does not page.
+    """
     try:
         insert_record(
             job_id,
             success=False,
             last_ts_code=last_ts_code,
             error_message=_error_message(error),
+            notify=notify,
         )
     except Exception:  # noqa: BLE001
         logger.warning("job_guard: failed to record failure for %s", job_id)
