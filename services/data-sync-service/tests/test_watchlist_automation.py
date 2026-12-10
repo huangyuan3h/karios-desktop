@@ -893,9 +893,60 @@ def test_compute_rs_ranks_returns_percentiles(monkeypatch) -> None:
             return FakeCur()
 
     monkeypatch.setattr(wa, "get_connection", lambda: FakeConn())
+    wa._rs_rank_cache.clear()
+    wa._rs_rank_cache_date = None
     ranks = wa.compute_rs_ranks(["CN:600001", "CN:600002"])
     assert ranks["CN:600001"] == 1.0  # strongest of the two
     assert ranks["CN:600002"] == 0.5
+
+
+def test_compute_rs_ranks_window_excludes_hk_sessions(monkeypatch) -> None:
+    """OPT-184: as-of and the 21-session lag window ignore HK-only dates."""
+    sqls: list[str] = []
+
+    class FakeCur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, sql, params=None):
+            sqls.append(sql)
+
+        def fetchone(self):
+            return ("2026-12-09",)
+
+        def fetchall(self):
+            return []
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def cursor(self):
+            return FakeCur()
+
+    monkeypatch.setattr(wa, "get_connection", lambda: FakeConn())
+    monkeypatch.setattr(
+        "data_sync_service.service.trendok._symbol_to_ts_code",
+        lambda sym: ("CN", "600000", "600000.SH"),
+    )
+    wa._rs_rank_cache.clear()
+    wa._rs_rank_cache_date = None
+    try:
+        wa.compute_rs_ranks(["CN:600000"], as_of_date="2026-12-10")
+    finally:
+        wa._rs_rank_cache.clear()
+        wa._rs_rank_cache_date = None
+
+    assert sqls, "expected the as-of and window queries"
+    assert all("NOT LIKE '%%.HK'" in sql for sql in sqls)
+    assert any("LIMIT 21" in sql for sql in sqls)
+    assert any("MAX(trade_date)" in sql for sql in sqls)
 
 
 def test_is_cn_b_share() -> None:

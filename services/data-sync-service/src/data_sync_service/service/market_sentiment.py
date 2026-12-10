@@ -1441,8 +1441,7 @@ def get_panic_cooldown(
     """
     from datetime import date, timedelta
 
-    from data_sync_service.db import get_connection
-    from data_sync_service.service.backtest_engine import SENTIMENT_BLOCK_MODES
+    from data_sync_service.service.backtest_engine import SENTIMENT_BLOCK_MODES, _load_calendar
 
     items = get_cn_sentiment(days=days, as_of_date=as_of_date)["items"]
     panic_dates = [i["date"] for i in items if i.get("riskMode") in SENTIMENT_BLOCK_MODES]
@@ -1452,17 +1451,12 @@ def get_panic_cooldown(
     today = (as_of_date or "").strip() or date.today().isoformat()
     cooldown_end = last_panic
     if cooldown_days > 0:
-        with get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT DISTINCT trade_date FROM daily
-                    WHERE trade_date > %s AND trade_date <= %s
-                    ORDER BY trade_date
-                    """,
-                    (last_panic, (date.fromisoformat(last_panic) + timedelta(days=60)).isoformat()),
-                )
-                nxt = [str(r[0]) for r in cur.fetchall()]
+        # Same CN session list as the backtest (OPT-183/184). An unfiltered
+        # distinct on `daily` counts HK-only holidays as A-share trading days
+        # and shortens the cooldown.
+        start = (date.fromisoformat(last_panic) + timedelta(days=1)).isoformat()
+        horizon = (date.fromisoformat(last_panic) + timedelta(days=60)).isoformat()
+        nxt = _load_calendar(start, horizon, "CN")
         cooldown_end = nxt[min(cooldown_days - 1, len(nxt) - 1)] if nxt else last_panic
     return {
         "lastPanicDate": last_panic,
