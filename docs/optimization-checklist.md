@@ -24,7 +24,7 @@
 > 拍板：线上跟随仍是**母港 M30**。2 状态、港湾、H2-a25、实盘偏离都要让人和 agent **看得见、比得了**，但它们不是下单指令。
 > 依据：[`regime-switch-paper-2026-11-15.md`](backtests/stable/regime-switch-paper-2026-11-15.md)（2026-11-16：对照继续记，不改 `/settings/strategy-mode`，不因为某一本影子领先就换跟随）。
 > 12-09 记分板（起点 11-13 = 1.0）：实盘 1.002，跟母港 0.998，2 状态 0.951，港湾 0.934，H2-a25 0.925。这是对照，不是换书的理由。复核日仍是 2026-12-15 / 2027-02-15 / 2027-05-15。
-> 顺序：246（完成）→ 247（调度已完成，12-15 过程复核待记）→ 249（完成）→ 248（完成）→ 250（完成）→ 251。一次一条。不改 S-3 / 停车 / 权重，不接券商。
+> 顺序：246（完成）→ 247（调度已完成，12-15 过程复核待记）→ 249（完成）→ 248（完成）→ 250（完成）→ 251（完成）。一次一条。不改 S-3 / 停车 / 权重，不接券商。
 
 ### OPT-246 [x] 2026-12-10 · 下单只出自母港 M30，对照留在记分板
 
@@ -58,19 +58,9 @@
 
 `health` 填上 14:30 面板、自选池、停车镜像、`paper_log`。任一项失败则 `fresh=false`、`orders=[]`，操作卡显示「今日不动作」和同一句原因。详见 [`archive/2026-12-10-opt-250-close-chain-health.md`](archive/2026-12-10-opt-250-close-chain-health.md)。
 
-### OPT-251 [ ] Bot 说明书改指这份合同
+### OPT-251 [x] 2026-12-11 · Bot 说明书改指这份合同
 
-**ROI**：高。依赖 OPT-249、OPT-248。8 月 cookbook 仍教 bot 拉自选和 explain；下游提示词要求模型自己组织战情。对比可以读 `scoreboard`，不能从对比里发明订单。
-
-**做**：
-
-1. `apps/ai-service` 里给决策用的系统说明改为：只执行 `operator-book.orders`；`fresh=false` 就说今日不动作；`scoreboard` 只用于回答「哪本账更高/更稳」；改跟随必须人在复核日按 paper 计划决定。权威顺序：冻结出场 → 母港当日指令 → 人已确认的覆盖 → 记分板 → 对话。
-2. `docs/integrations/ai-agent-cookbook.md` 顶部加「bot 日常只调 operator-book 的读和确认」；原来的四个业务端点标成原料，不是下单依据。
-3. `docs/modules/downstream-ai-prompt.md` 的权威层级与上面一致。角色口吻不在本条重写。
-
-**不做**：删除 `/v1/explain` 等旧路由；把提示词改成新的长角色文；在说明书里建议换到 H2-a25 或 2 状态。
-
-**验收**：提示词与 cookbook 的下单段落能指出 `GET/POST /v1/agent/operator-book`；其中写明五列记分板不可执行。ai-service 类型检查通过。
+决策系统说明、cookbook 文首、下游提示词的权威层级都改到 operator-book。五列记分板不可执行。详见 [`archive/2026-12-11-opt-251-operator-book-manual.md`](archive/2026-12-11-opt-251-operator-book-manual.md)。
 
 ### 本轮明确不做
 
