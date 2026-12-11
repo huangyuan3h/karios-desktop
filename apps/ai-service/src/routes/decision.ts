@@ -270,7 +270,7 @@ export function buildDecisionSystemPrompt(opts: {
     const attention = obj(execution.attention);
     const counts = obj(attention.counts);
 
-    lines.push('## 当前 settings 模式（唯一执行基线）');
+    lines.push('## 当前 settings 模式（研究/展示，不是下单书）');
     lines.push(
       `- settings mode: \`${txt(strategy.mode) || '—'}\`（${txt(strategy.label) || '—'}）` +
         ` → timeline \`${txt(strategy.timelineStrategy) || '—'}\``,
@@ -281,7 +281,7 @@ export function buildDecisionSystemPrompt(opts: {
     );
     if (follow.followable === false) {
       lines.push(
-        `- 推荐（**仅建议，未改 settings**）: \`${txt(follow.recommendedMode)}\`（${txt(follow.recommendedModeLabel)} / timeline \`${txt(follow.recommendedTimeline)}\`）`,
+        `- 对照（**不是订单，未改 settings**）: \`${txt(follow.recommendedMode)}\`（${txt(follow.recommendedModeLabel)} / timeline \`${txt(follow.recommendedTimeline)}\`）`,
       );
     }
     if (path.active) {
@@ -389,16 +389,24 @@ export function buildDecisionSystemPrompt(opts: {
 
   lines.push('');
   lines.push('## 回答纪律（必须遵守）');
-  lines.push('- 先按**当前 settings 模式**回答；不要默认把 S-3 当成世界模型。');
   lines.push(
-    '- 推荐档位只是建议；改档 / 改 settings 必须由 Yuan 在 /settings/strategy-mode 明确确认，你不能代写。',
+    '- 今日只执行 `GET /v1/agent/operator-book` 的 `orders`。`fresh=false` 就说今日不动作，并复述 `idleReason`，不要从别的接口补单。',
   );
+  lines.push(
+    '- 人确认、改单、推迟或不跟，只走 `POST /v1/agent/operator-book/confirm`。未收到确认时，不要把订单记成成交。',
+  );
+  lines.push(
+    '- `scoreboard` 五列（实盘、跟母港、2 状态、港湾、H2-a25）只回答「哪本账更高/更稳」，不可执行，不能从对比里发明订单。',
+  );
+  lines.push(
+    '- 改跟随必须由人在复核日（2026-12-15 / 2027-02-15 / 2027-05-15）按 paper 计划决定。你不能写 `/settings/strategy-mode`。',
+  );
+  lines.push('- 权威顺序：冻结出场 → 母港当日指令 → 人已确认的覆盖 → 记分板 → 对话。');
   lines.push(
     '- 事件 / 地缘标签只能建议（是否回买、维持哪个档），**不能否决**任何已触发的止损 / 移动止损 / Must-act 卖出，也不能改可成交时钟。',
   );
   lines.push('- CN gate = DEFEND / Weak 时，绝不建议新开 S-3 书；只讨论持有 / 退出 / 停车。');
   lines.push('- paper 收盘不是成交；执行按 fillClock（次日开盘 / 收盘待确认）。');
-  lines.push('- 权威顺序：frozen engine exits > 事件标签 > 聊天叙事。');
 
   if (opts.includeS3) {
     lines.push('', '【S-3 / B3 腿规则（当前模式使用股票核心时才适用）】');

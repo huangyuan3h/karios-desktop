@@ -318,7 +318,13 @@ describe('buildDecisionContext', () => {
       includeS3: false,
     });
     expect(system).toContain('不能否决');
-    expect(system).toContain('frozen engine exits > 事件标签');
+    expect(system).toContain('GET /v1/agent/operator-book');
+    expect(system).toContain('POST /v1/agent/operator-book/confirm');
+    expect(system).toContain('fresh=false');
+    expect(system).toContain('今日不动作');
+    expect(system).toContain('五列');
+    expect(system).toContain('不可执行');
+    expect(system).toContain('冻结出场 → 母港当日指令 → 人已确认的覆盖 → 记分板 → 对话');
     expect(system).toContain('CN gate = DEFEND / Weak');
   });
 });

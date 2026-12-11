@@ -4,6 +4,15 @@
 > **配套**：[`docs/api/openapi.md`(../api/openapi.md)（机器可读 schema）+ [`docs/api/discovery.md`(../api/discovery.md) / [`business.md`(../api/business.md) / [`explain.md`(../api/explain.md) / [`errors.md`(../api/errors.md)
 > **契约**：[`docs/designs/api-contract.md`(../designs/api-contract.md)（versioning + 4 stable endpoints）
 > **写作日**：2026-08-01
+>
+> **日常下单（2026-12-11）**：bot 日常只调 operator-book 的读和确认。
+>
+> - `GET /v1/agent/operator-book`：只执行 `orders`。`fresh=false` 就说今日不动作，并复述 `idleReason`。
+> - `POST /v1/agent/operator-book/confirm`：人确认、改单、推迟或不跟。未收到确认时不要把订单记成成交。
+> - `scoreboard` 五列（实盘、跟母港、2 状态、港湾、H2-a25）只回答哪本账更高或更稳，不可执行。
+> - 改跟随只在复核日由人按 paper 计划决定。权威顺序：冻结出场 → 母港当日指令 → 人已确认的覆盖 → 记分板 → 对话。
+>
+> 下面原来的四个业务端点是原料，不是下单依据。
 
 ---
 
@@ -18,7 +27,7 @@
 4. GET  /v1/quota                → 看自己配额还剩多少（auth 后）
 ```
 
-之后**日常**只需调 4 类 endpoint：
+下面四类是原料，不是下单依据（日常下单只看文首的 operator-book）：
 
 | 场景 | 调用 |
 |------|------|
