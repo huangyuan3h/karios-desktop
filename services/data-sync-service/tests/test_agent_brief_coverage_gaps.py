@@ -446,6 +446,19 @@ def test_brief_leftover_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert any(c.get("attentionBucket") == "trim" for c in ranked)
     assert any(c.get("attentionBucket") == "other" for c in ranked)
+    ranked_flat, attention = agent_brief._rank_attention_cards(
+        [
+            {"action": "EXIT", "symbol": "ETF:510300", "why": "MAX_HOLD", "positionPct": 0},
+            {"action": "EXIT", "symbol": "ETF:511260", "why": "MAX_HOLD", "positionPct": 12},
+            {"action": "EXIT", "symbol": "CN:002821", "why": "MAX_HOLD", "positionPct": 7},
+        ],
+        gate={"cn": {"allowNewEntries": False}, "hk": {}},
+    )
+    must = {row["symbol"] for row in attention["mustAct"]}
+    assert "ETF:510300" not in must
+    assert "ETF:511260" not in must
+    assert "CN:002821" in must
+    assert any(row.get("suppressed") == "flat_or_etf_max_hold" for row in ranked_flat)
 
     monkeypatch.setattr(agent_brief, "_today_iso", lambda: "2026-11-11")
     monkeypatch.setattr(

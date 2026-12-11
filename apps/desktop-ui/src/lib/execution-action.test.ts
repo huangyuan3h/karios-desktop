@@ -686,6 +686,55 @@ describe('deriveActionCard', () => {
     expect(card.why).toBe('MAX_HOLD');
   });
 
+  it('does not EXIT a flat name or an ETF on the stock max-hold clock', () => {
+    const flat = deriveActionCard({
+      symbol: 'ETF:510300',
+      gate: attackGate,
+      trendok: {
+        score: 70,
+        trendOk: true,
+        buyAction: 'wait',
+        stopLossPrice: 1,
+        stopLossParts: {},
+        values: {},
+      },
+      position: {
+        symbol: 'ETF:510300',
+        positionPct: 0,
+        costPrice: 4.2,
+        entryDate: '2026-01-01',
+      },
+      currentPrice: 4.5,
+      mainlineAllow: mainline,
+      todaySh: '2026-07-01',
+    });
+    expect(flat.action).not.toBe('EXIT');
+
+    const parking = deriveActionCard({
+      symbol: 'ETF:511260',
+      gate: attackGate,
+      trendok: {
+        score: 70,
+        trendOk: true,
+        buyAction: 'wait',
+        stopLossPrice: 1,
+        stopLossParts: {},
+        values: {},
+      },
+      position: {
+        symbol: 'ETF:511260',
+        positionPct: 12,
+        costPrice: 100,
+        entryDate: '2026-01-01',
+      },
+      currentPrice: 115,
+      mainlineAllow: mainline,
+      todaySh: '2026-07-01',
+    });
+    expect(parking.action).not.toBe('EXIT');
+    expect(parking.why).not.toBe('MAX_HOLD');
+  });
+
   it('holds before 60 calendar days when lines are untouched (OPT-099)', () => {
     const card = deriveActionCard({
       symbol: 'CN:002821',

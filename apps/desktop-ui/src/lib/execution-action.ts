@@ -1256,13 +1256,21 @@ export function deriveActionCard(opts: {
   let action: ExecutionAction = 'WATCH';
   let why = 'WATCH';
 
-  const lockedT1 = held && isLockedT1(position.entryDate, todaySh);
-  const missingEntryDate = held && isMissingEntryDate(position.entryDate);
-  const entryBelowStop = !held && isEntryAtOrBelowHardStop(entryTrigger, hardStop);
+  // Explicit 0% is flat for action cards even when a leftover cost still marks the row held.
+  const positionPct = num(position.positionPct);
+  const explicitFlat = positionPct != null && positionPct <= 0;
+  const sized = held && !explicitFlat;
+  const lockedT1 = sized && isLockedT1(position.entryDate, todaySh);
+  const missingEntryDate = sized && isMissingEntryDate(position.entryDate);
+  const entryBelowStop = !sized && isEntryAtOrBelowHardStop(entryTrigger, hardStop);
   // OPT-099: max_hold_days=60 (engine / paper / health) — held beyond the
   // calendar-day cap exits regardless of price (backtested exit rule).
+  // S-3's 60-day cap is a stock rule. Parking and B3 ETFs are not time-exited.
   const heldMaxHold =
-    held && !missingEntryDate && daysBetweenDates(position.entryDate, todaySh) >= S3_MAX_HOLD_DAYS;
+    sized &&
+    !isEtf &&
+    !missingEntryDate &&
+    daysBetweenDates(position.entryDate, todaySh) >= S3_MAX_HOLD_DAYS;
 
   const blockSellWhy = missingEntryDate ? 'ENTRY_DATE_MISSING' : lockedT1 ? 'T1_LOCK' : null;
 
@@ -1274,7 +1282,7 @@ export function deriveActionCard(opts: {
   // positions now exit ONLY on the S-3 price/time rules (stop/trail lines
   // via priceAtOrBelowTrigger). Structure signals may still surface for
   // non-held watchlist rows (observation only).
-  if (held && priceAtOrBelowTrigger) {
+  if (sized && priceAtOrBelowTrigger) {
     if (blockSellWhy) {
       action = 'HOLD';
       why = blockSellWhy;
@@ -1287,7 +1295,7 @@ export function deriveActionCard(opts: {
       action = 'EXIT';
       why = isEtf ? 'HARD_STOP_HIT' : 'TRIGGER_HIT';
     }
-  } else if (held && heldMaxHold) {
+  } else if (sized && heldMaxHold) {
     // OPT-099: backtest max_hold_days=60 — time-based exit, same rule the
     // engine / live paper / health card enforce (T+1 lock still fail-closed).
     if (blockSellWhy) {
@@ -1297,7 +1305,7 @@ export function deriveActionCard(opts: {
       action = 'EXIT';
       why = 'MAX_HOLD';
     }
-  } else if (held && allowAttack && wantsBuy) {
+  } else if (sized && allowAttack && wantsBuy) {
     if (!entryGate.ok) {
       action = 'HOLD';
       why = entryGate.why;
@@ -1308,7 +1316,7 @@ export function deriveActionCard(opts: {
       action = 'ADD';
       why = entryGate.why;
     }
-  } else if (held) {
+  } else if (sized) {
     action = 'HOLD';
     why = allowAttack ? 'HOLD' : 'GATE_BLOCK_NEW';
   } else if (isPurgeCandidate({ held: false, score, trendOk: trendOkFlag })) {

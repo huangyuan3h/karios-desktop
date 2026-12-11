@@ -7,8 +7,9 @@
 >
 > **日常下单（2026-12-11）**：bot 日常只调 operator-book 的读和确认。
 >
-> - `GET /v1/agent/operator-book`：只执行 `orders`。`fresh=false` 就说今日不动作，并复述 `idleReason`。
-> - `POST /v1/agent/operator-book/confirm`：人确认、改单、推迟或不跟。未收到确认时不要把订单记成成交。
+> - 判断仍以 `GET /v1/agent/judgment-brief` 和 `GET /v1/agent/decision-contract` 为准。
+> - `GET /v1/agent/operator-book` 是「今天做什么」的摘要：`not_ready` 链路未就绪，`no_adjustment` 今日无需调整，`pending` 有待执行的买卖。`fresh=false` 不清空 `orders`，止损卖单仍可见。
+> - `POST /v1/agent/operator-book/confirm`：讨论之后的确认、改单、推迟或不跟，写入与 `daily_confirm` 同一本账。确认不改仓、不改设置、不下单。
 > - `scoreboard` 五列（实盘、跟母港、2 状态、港湾、H2-a25）只回答哪本账更高或更稳，不可执行。
 > - 改跟随只在复核日由人按 paper 计划决定。权威顺序：冻结出场 → 母港当日指令 → 人已确认的覆盖 → 记分板 → 对话。
 >

@@ -365,6 +365,7 @@ def compose_daily_adjust(
         "summary": "；".join(lines),
         "riskGates": risk,
         "warnings": list(risk.get("warnings") or []),
+        "sleeve": live_sleeve,
     }
 
 

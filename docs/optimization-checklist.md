@@ -56,11 +56,11 @@
 
 ### OPT-250 [x] 2026-12-10 · 收盘链健康写进同一份合同
 
-`health` 填上 14:30 面板、自选池、停车镜像、`paper_log`。任一项失败则 `fresh=false`、`orders=[]`，操作卡显示「今日不动作」和同一句原因。详见 [`archive/2026-12-10-opt-250-close-chain-health.md`](archive/2026-12-10-opt-250-close-chain-health.md)。
+`health` 填上 14:30 面板、自选池、停车镜像、`paper_log`。2026-12-11 更正：14:30 前面板停在上一收盘日是正常的；`fresh=false` 不再清空 `orders`，三种状态分开说。详见 [`archive/2026-12-11-operator-book-intraday-voice.md`](archive/2026-12-11-operator-book-intraday-voice.md)。当时的合同见 [`archive/2026-12-10-opt-250-close-chain-health.md`](archive/2026-12-10-opt-250-close-chain-health.md)。
 
 ### OPT-251 [x] 2026-12-11 · Bot 说明书改指这份合同
 
-决策系统说明、cookbook 文首、下游提示词的权威层级都改到 operator-book。五列记分板不可执行。详见 [`archive/2026-12-11-opt-251-operator-book-manual.md`](archive/2026-12-11-opt-251-operator-book-manual.md)。
+决策系统说明、cookbook 文首、下游提示词都改到 operator-book。2026-12-11 更正：判断仍以判断包为准，operator-book 只做当天动作摘要；`fresh=false` 不再说成「今日不动作」。五列记分板仍不可执行。详见 [`archive/2026-12-11-operator-book-intraday-voice.md`](archive/2026-12-11-operator-book-intraday-voice.md)。
 
 ### 本轮明确不做
 

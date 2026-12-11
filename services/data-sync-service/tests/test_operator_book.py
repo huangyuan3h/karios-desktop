@@ -77,9 +77,12 @@ def test_fresh_book_matches_homeport_list() -> None:
 def test_three_sessions_behind_is_not_tradable() -> None:
     book = _book("2026-12-07")
     assert book["fresh"] is False
-    assert book["orders"] == []
+    assert book["orders"][0]["symbol"] == "ETF:511260"
+    assert book["executable"][0]["reasonCode"] == "parking_trail_exit"
+    assert book["action"] == "pending"
     assert book["idleReason"]
     assert "3" in book["idleReason"]
+    assert "今日不动作" not in book["idleReason"]
     assert book["scoreboard"]["harbor"]["nav"] == pytest.approx(0.934)
 
 
@@ -166,7 +169,8 @@ def test_missing_instructions_are_not_an_empty_tradable_day(
     )
     assert book["fresh"] is False
     assert book["orders"] == []
-    assert book["idleReason"] == "母港指令不可用"
+    assert book["action"] == "not_ready"
+    assert book["idleReason"] == "链路未就绪：母港指令不可用"
 
 
 def test_calendar_or_log_gap_does_not_invent_orders(
@@ -195,8 +199,10 @@ def test_calendar_or_log_gap_does_not_invent_orders(
         },
     )
     assert book["fresh"] is False
-    assert book["orders"] == []
-    assert book["idleReason"] == "看不到最近收盘日"
+    assert book["orders"][0]["symbol"] == "ETF:511260"
+    assert book["action"] == "pending"
+    assert "看不到最近收盘日" in book["idleReason"]
+    assert "今日不动作" not in book["idleReason"]
 
 
 def test_load_uses_the_close_chain_readers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,11 +227,12 @@ def test_load_uses_the_close_chain_readers(monkeypatch: pytest.MonkeyPatch) -> N
         adjustments=HOMEPORT,
         regime=REGIME,
     )
-    assert book["orders"] == []
+    assert book["orders"][0]["symbol"] == "ETF:511260"
     assert "面板" in book["idleReason"]
+    assert "今日不动作" not in book["idleReason"]
 
 
-def test_panel_from_another_day_clears_orders() -> None:
+def test_panel_from_another_day_keeps_the_exit() -> None:
     book = _book(
         "2026-12-10",
         chain={
@@ -235,12 +242,77 @@ def test_panel_from_another_day_clears_orders() -> None:
         },
     )
     assert book["fresh"] is False
-    assert book["orders"] == []
-    assert book["idleReason"] == "14:30 面板日期不是今日（面板 2026-12-09，收盘 2026-12-10）"
+    assert book["orders"][0]["side"] == "SELL"
+    assert book["executable"][0]["reasonCode"] == "parking_trail_exit"
+    assert book["withheld"]["orders"] == []
+    assert (
+        book["idleReason"]
+        == "链路未就绪：14:30 面板日期不是今日（面板 2026-12-09，收盘 2026-12-10）"
+    )
+    assert "今日不动作" not in book["idleReason"]
     assert book["health"]["panel1430"]["minCoverage"] == pytest.approx(0.2)
 
 
-def test_skipped_pool_run_clears_orders() -> None:
+def test_intraday_previous_close_panel_keeps_the_next_open_sell() -> None:
+    sessions = SESSIONS + ["2026-12-11"]
+    book = ob.build_operator_book(
+        today="2026-12-11",
+        as_of="2026-12-11",
+        sessions=sessions,
+        paper_rows=_paper("2026-12-10"),
+        choice_rows=CHOICE,
+        adjustments=HOMEPORT,
+        regime=REGIME,
+        chain={
+            "panel": {"date": "2026-12-10", "coverage": 0.8},
+            "pool": {"skipped": False, "applied": False},
+            "parking_aligned": False,
+            "schedule": {
+                "panelDue": False,
+                "poolDue": False,
+                "parkingDue": False,
+                "paperDue": False,
+                "previousClose": "2026-12-10",
+            },
+        },
+    )
+    assert book["fresh"] is True
+    assert book["action"] == "pending"
+    assert book["orders"][0]["deadline"] == "次日开盘卖出"
+    assert book["executable"][0]["symbol"] == "ETF:511260"
+    assert "今日不动作" not in (book["idleReason"] or "")
+    assert "上一收盘日" in book["health"]["panel1430"]["detail"]
+    assert book["context"]["judgmentBrief"] == "GET /v1/agent/judgment-brief"
+    assert book["context"]["timeline"] == "homeport_m30"
+    assert book["context"]["stops"]["trailPct"] == pytest.approx(8.0)
+
+
+def test_stale_chain_withholds_a_buy_but_names_it() -> None:
+    book = ob.build_operator_book(
+        today="2026-12-10",
+        as_of="2026-12-10",
+        sessions=SESSIONS,
+        paper_rows=_paper("2026-12-10"),
+        choice_rows=CHOICE,
+        adjustments=[
+            {"symbol": "ETF:511260", "side": "BUY", "pct": 10, "px": 10, "reason": "闲置现金停车"}
+        ],
+        regime=REGIME,
+        chain={
+            "panel": {"date": "2026-12-09", "coverage": 0.9},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+        },
+    )
+    assert book["fresh"] is False
+    assert book["orders"][0]["side"] == "BUY"
+    assert book["executable"] == []
+    assert book["withheld"]["orders"][0]["symbol"] == "ETF:511260"
+    assert book["withheld"]["reason"]
+    assert "今日不动作" not in book["withheld"]["reason"]
+
+
+def test_skipped_pool_run_keeps_the_exit() -> None:
     book = _book(
         "2026-12-10",
         chain={
@@ -250,8 +322,8 @@ def test_skipped_pool_run_clears_orders() -> None:
         },
     )
     assert book["fresh"] is False
-    assert book["orders"] == []
-    assert book["idleReason"] == "自选池运行被跳过"
+    assert book["orders"][0]["symbol"] == "ETF:511260"
+    assert book["idleReason"] == "链路未就绪：自选池运行被跳过"
     assert book["health"]["pool"]["skipped"] is True
 
 
@@ -271,6 +343,9 @@ def test_operator_book_route_shape(monkeypatch: pytest.MonkeyPatch) -> None:
         "fresh",
         "idleReason",
         "orders",
+        "executable",
+        "action",
+        "context",
         "scoreboard",
         "nextReview",
         "health",
