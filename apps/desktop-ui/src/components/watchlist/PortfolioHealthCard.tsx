@@ -654,10 +654,12 @@ function M30OpsSection({
             ? `腿偏离 ${report.legDriftPt}pt`
             : `单线偏离 ${report.maxLineDriftPt}pt`;
   const deferredSuffix = hasDeferred ? `（S-3 买入 ${deferredStockBuys} 笔${riskCause}暂缓）` : '';
-  const shownOrders = chainIdle ? [] : orders;
-  const mark = chainIdle ? '' : shownOrders.length > 0 || hasDeferred ? '⚠ ' : '✓ ';
+  const shownOrders = orders;
+  const mark = orders.length > 0 || hasDeferred || chainIdle ? '⚠ ' : '✓ ';
   const headline = chainIdle
-    ? `今日不动作 · ${chainIdle}`
+    ? orders.length > 0
+      ? `链路未就绪 · ${chainIdle} · 仍有 ${orders.length} 笔待看`
+      : `链路未就绪 · ${chainIdle}`
     : orders.length > 0
       ? `今天：卖 ${sells} 笔、买 ${buys} 笔，共 ${orders.length} 笔（${why}）${deferredSuffix} · ${openWord}开盘执行（收盘信号）`
       : `今天无需操作 · ${openWord}开盘无单`;
@@ -732,7 +734,7 @@ function M30OpsSection({
         />
       ) : null}
 
-      {mustActRow && !chainIdle ? (
+      {mustActRow ? (
         <div
           data-testid="ops-must-act"
           className="mt-1.5 rounded-md border border-red-500/50 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-800 dark:text-red-100"
@@ -747,7 +749,7 @@ function M30OpsSection({
         </div>
       ) : null}
 
-      {intradayWarn && !mustActRow && !chainIdle ? (
+      {intradayWarn && !mustActRow ? (
         <div
           data-testid="ops-intraday-warn"
           className="mt-1.5 rounded-md border border-red-500/40 bg-red-500/5 px-2.5 py-1.5 text-[11px] text-red-800 dark:text-red-100"
@@ -808,7 +810,7 @@ function M30OpsSection({
         </p>
       ) : null}
 
-      {intradayWarn && !mustActRow && !chainIdle ? (
+      {intradayWarn && !mustActRow ? (
         <div
           data-testid="ops-intraday-row"
           data-side="SELL"
@@ -942,7 +944,7 @@ function M30OpsSection({
           className="mt-2 rounded-lg border border-[var(--k-border)]/60 bg-[var(--k-bg)]/40 px-3 py-2 text-[12px] text-emerald-700 dark:text-emerald-300"
         >
           {chainIdle ? (
-            <>今日不动作 · {chainIdle}</>
+            <>链路未就绪 · {chainIdle}</>
           ) : pendingParkSell ? (
             <>
               ⛔ 待执行：卖出 {m30BareCode(pendingParkSell.symbol)} → 逆回购（

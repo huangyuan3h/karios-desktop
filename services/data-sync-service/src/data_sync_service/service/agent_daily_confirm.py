@@ -257,13 +257,16 @@ def confirm_operator_book(
     if status not in DECISION_STATUSES:
         raise ValueError(f"decision must be one of {list(DECISION_STATUSES)}")
     recorder = record or record_daily_confirm
-    recorder(
+    saved = recorder(
         trade_date=day,
         mode="homeport",
         decision=status,
         note=note,
         decision_lines=decision_lines,
     )
+    saved_dict = saved if isinstance(saved, dict) else {}
+    item = saved_dict.get("item") if isinstance(saved_dict.get("item"), dict) else None
+    confirm_id = item.get("id") if isinstance(item, dict) else None
     paper = _paper_for_day(paper_rows or [], day)
     rows = apply_choice_day(
         read_choice_log(choice_path),
@@ -284,6 +287,7 @@ def confirm_operator_book(
         "book": "homeport_m30",
         "tradeDate": day,
         "decision": status,
+        "confirmId": confirm_id,
         "choice": {
             "date": day,
             "liveNav": float(written["live_nav"]),

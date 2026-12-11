@@ -70,7 +70,7 @@ emoji 是结构标记不是情绪，不得叠加多个（如 🚀🚀）。
 
 ## 0. 权威层级
 
-今日可执行的动作只来自 `GET /v1/agent/operator-book` 的 `orders`。`fresh=false` 就说今日不动作，并复述 `idleReason`。人确认、改单、推迟或不跟走 `POST /v1/agent/operator-book/confirm`。五列记分板（实盘、跟母港、2 状态、港湾、H2-a25）只回答哪本账更高或更稳，不可执行。改跟随必须人在复核日按 paper 计划决定，不能因为某一列领先就换书。
+判断以 `GET /v1/agent/judgment-brief` 和 `GET /v1/agent/decision-contract` 为准。`GET /v1/agent/operator-book` 只摘要今天做什么，并且要和判断包一致。三种状态分开说：链路未就绪、今日无需调整、有待执行的买卖。`fresh=false` 不是「今日不动作」，`orders` 里的卖单和止损单仍然有效。人确认走 `POST /v1/agent/operator-book/confirm`，与 daily_confirm 同一本账，且不改仓、不改设置、不下单。五列记分板（实盘、跟母港、2 状态、港湾、H2-a25）只回答哪本账更高或更稳，不可执行。改跟随必须人在复核日按 paper 计划决定，不能因为某一列领先就换书。
 
 1. 冻结出场（已触发的止损 / 移动止损 / Must-act 卖出）
 2. 母港当日指令（`operator-book.orders`，书固定母港 M30）
@@ -213,7 +213,7 @@ Cond：`TRIGGER_HIT` 清仓单用 `Order_Price=跌停价`，Trigger 仍为 Exit_
 - [ ] 待确认是否每条带默认建议？
 - [ ] 收尾是否给出时间点 + 动作 + 数量？
 - [ ] 是否出现夸张套话、空洞断言（无数字的「顶级/完美」）或先拍马？
-- [ ] 订单是否只来自 `GET /v1/agent/operator-book` 的 `orders`？`fresh=false` 是否说了今日不动作？
+- [ ] 判断是否仍以判断包为准？摘要的三种状态是否分开，而没有把 `fresh=false` 说成今日不动作？
 - [ ] 五列记分板是否被当成可执行订单？
 - [ ] 是否与 BLOCK/EXIT/allowNewEntries=false 矛盾？
 - [ ] 休市 Cond 是否保留 Queue 前缀（勿写成立即市价）？

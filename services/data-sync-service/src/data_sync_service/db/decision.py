@@ -510,6 +510,30 @@ def get_daily_confirm_row(
     return rec
 
 
+def latest_daily_confirm() -> dict[str, Any] | None:
+    """Newest daily_confirm row, outside the 3-session review window."""
+    ensure_table()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT id, snapshot_date
+                FROM {ACTIONS_TABLE}
+                WHERE outcome->>'kind' = 'daily_confirm'
+                ORDER BY snapshot_date DESC, id DESC
+                LIMIT 1
+                """
+            )
+            row = cur.fetchone()
+    if not row:
+        return None
+    day = row[1]
+    return {
+        "id": row[0],
+        "tradeDate": day.isoformat() if hasattr(day, "isoformat") else str(day)[:10],
+    }
+
+
 def list_daily_confirms(
     *,
     before_date: date | str,

@@ -900,6 +900,33 @@ def _attention_line(card: dict[str, Any], bucket: str) -> dict[str, Any]:
     return row
 
 
+def _phantom_must_act(card: dict[str, Any]) -> bool:
+    """Zero-size names and ETF max-hold cards are not executable sells.
+
+    A stored snapshot can still say EXIT MAX_HOLD for a flat 510300 or a
+    held parking ETF. Those cards stay in ``others`` so they cannot outrank
+    a real homeport instruction.
+    """
+    action = str(card.get("action") or "").upper()
+    if action not in {"EXIT", "TRIM"}:
+        return False
+    pct = card.get("positionPct")
+    position = card.get("position")
+    if pct is None and isinstance(position, dict):
+        pct = position.get("positionPct")
+    try:
+        if pct is not None and float(pct) <= 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    symbol = str(card.get("symbol") or "").upper()
+    code = symbol.split(":")[-1].split(".")[0]
+    etf = symbol.startswith("ETF:") or code.startswith(
+        ("510", "511", "512", "513", "518", "159", "588")
+    )
+    return etf and str(card.get("why") or "") == "MAX_HOLD"
+
+
 def _rank_attention_cards(
     cards: list[dict[str, Any]], *, gate: dict[str, Any] | None
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -922,6 +949,11 @@ def _rank_attention_cards(
     others: list[dict[str, Any]] = []
     for card in cards:
         action = str(card.get("action") or "").upper()
+        if _phantom_must_act(card):
+            line = _attention_line(card, "other")
+            line["suppressed"] = "flat_or_etf_max_hold"
+            others.append(line)
+            continue
         if action == "EXIT":
             exits.append(_attention_line(card, "exit"))
         elif action == "TRIM":

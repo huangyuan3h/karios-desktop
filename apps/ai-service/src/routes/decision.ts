@@ -390,10 +390,13 @@ export function buildDecisionSystemPrompt(opts: {
   lines.push('');
   lines.push('## 回答纪律（必须遵守）');
   lines.push(
-    '- 今日只执行 `GET /v1/agent/operator-book` 的 `orders`。`fresh=false` 就说今日不动作，并复述 `idleReason`，不要从别的接口补单。',
+    '- 判断以 `GET /v1/agent/judgment-brief` 和 `GET /v1/agent/decision-contract` 为准。`GET /v1/agent/operator-book` 只是「今天做什么」的摘要，要和判断包一致，不能单独下结论。',
   );
   lines.push(
-    '- 人确认、改单、推迟或不跟，只走 `POST /v1/agent/operator-book/confirm`。未收到确认时，不要把订单记成成交。',
+    '- 摘要分三种：`not_ready` 说链路未就绪，`no_adjustment` 说今日无需调整，`pending` 说有待执行的买卖。`fresh=false` 不是「今日不动作」，`orders` 里的卖单和止损单仍然有效。',
+  );
+  lines.push(
+    '- 人确认、改单、推迟或不跟，只在讨论后走 `POST /v1/agent/operator-book/confirm`，与 `daily_confirm` 同一本账。确认不改仓、不改设置、不下单。',
   );
   lines.push(
     '- `scoreboard` 五列（实盘、跟母港、2 状态、港湾、H2-a25）只回答「哪本账更高/更稳」，不可执行，不能从对比里发明订单。',

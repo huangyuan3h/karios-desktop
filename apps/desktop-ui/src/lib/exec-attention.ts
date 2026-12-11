@@ -189,6 +189,19 @@ export function formatAttentionFireLine(x: ExecAttentionLine): string {
   return `${x.symbol}  ${translateAction(x.action)}${size}  ${translateWhy(x.why)}`;
 }
 
+function phantomMustAct(
+  card: { symbol: string; action: string; why?: string | null },
+  watchlistItems: PositionLike[],
+): boolean {
+  const action = String(card.action || '').toUpperCase();
+  if (action !== 'EXIT' && action !== 'TRIM') return false;
+  const symbol = String(card.symbol || '').toUpperCase();
+  const held = watchlistItems.find((item) => String(item?.symbol ?? '').toUpperCase() === symbol);
+  const pct = typeof held?.positionPct === 'number' ? held.positionPct : null;
+  if (pct != null && pct <= 0) return true;
+  return String(card.why || '') === 'MAX_HOLD' && symbol.startsWith('ETF:');
+}
+
 /**
  * Build a 5-minute attention queue from live gate/watchlist + latest journal snapshot.
  */
@@ -219,6 +232,7 @@ export function buildExecAttentionQueue(opts: {
 
   for (const c of cards) {
     const action = String(c.action || '').toUpperCase();
+    if (phantomMustAct(c, watchlistItems)) continue;
     if (action === 'EXIT') exits.push(toLine(c));
     else if (action === 'TRIM') {
       const line = toLine(c);

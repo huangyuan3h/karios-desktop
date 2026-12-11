@@ -22,9 +22,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_LOOKBACK_SESSIONS = 3
 MAX_LOOKBACK_SESSIONS = 20
 LOG_NOTE = (
-    "Rows are written only by POST /v1/agent/decision-log or "
-    "POST /v1/agent/daily-confirm (explicit agent / 14:30 confirmation); "
-    "a brief build never writes here."
+    "Rows are written only by POST /v1/agent/decision-log, "
+    "POST /v1/agent/daily-confirm, or POST /v1/agent/operator-book/confirm. "
+    "A brief build never writes here. latestConfirm is the newest confirmation "
+    "even when it falls outside this window."
 )
 
 
@@ -185,4 +186,25 @@ def read_decision_log(
             "items": [],
         }
     items = [compact_decision_row(r) for r in rows]
-    return {**base, "available": True, "count": len(items), "items": items, "note": LOG_NOTE}
+    return {
+        **base,
+        "available": True,
+        "count": len(items),
+        "items": items,
+        "latestConfirm": latest_confirm_ref(),
+        "note": LOG_NOTE,
+    }
+
+
+def latest_confirm_ref() -> dict[str, Any] | None:
+    """Date and id of the newest confirmation, even when the review window is empty."""
+    try:
+        from data_sync_service.db.decision import latest_daily_confirm
+
+        row = latest_daily_confirm()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("latest confirm read failed: %s", exc)
+        return None
+    if not row:
+        return None
+    return {"id": row.get("id"), "tradeDate": row.get("tradeDate")}

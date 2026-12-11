@@ -82,51 +82,62 @@ def build_operator_book(
     capital: float | None = None,
     instructions_ok: bool = True,
     chain: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the operator book from already-loaded facts.
 
-    ``sessions`` are closed sessions through ``as_of``, ascending. A paper log
-    more than ``STALE_AFTER`` sessions behind ``as_of``, or any close-chain
-    check in ``chain``, yields ``fresh=false`` and an empty order list.
-    ``chain`` omitted means the panel, pool and parking mirror are treated as
-    healthy so pure order tests do not touch the database. ``load_operator_book``
-    always reads the live chain.
+    ``orders`` is always the homeport adjustment list. A close-chain problem
+    sets ``fresh=false`` and may move non-exit rows into ``withheld``, but a
+    trail or hard exit stays in ``orders`` and ``executable``. Before 14:30 a
+    panel dated on the previous close is healthy. ``chain`` omitted means the
+    panel, pool and parking mirror are treated as healthy.
     """
     paper = paper_rows[-1] if paper_rows else {}
     choice = choice_rows[-1] if choice_rows else {}
     day = as_of[:10]
     log_date = str(paper.get("date") or "")[:10] or None
+    facts = chain if chain is not None else _healthy_chain(day)
     health = assess_close_chain(
         as_of=day,
         sessions=sessions,
         paper_date=log_date,
-        chain=chain if chain is not None else _healthy_chain(day),
+        chain=facts,
     )
     reason = _first_health_failure(health)
-    fresh = True
-    idle: str | None = None
-    if not instructions_ok:
-        fresh = False
-        idle = "母港指令不可用"
-    elif not sessions:
-        fresh = False
-        idle = "看不到最近收盘日"
-    elif reason:
-        fresh = False
-        idle = reason
-    orders = orders_from_adjustments(adjustments, capital=capital) if fresh else []
-    if fresh and not orders:
-        idle = "今日无需调整"
+    fresh = bool(instructions_ok and sessions and not reason)
+    orders, protected_flags = _tagged_orders(adjustments, capital)
+    protected = [order for order, flag in zip(orders, protected_flags, strict=True) if flag]
+    protected_ids = {id(order) for order in protected}
+    if fresh:
+        executable = orders
+        withheld_orders: list[dict[str, Any]] = []
+        withhold_reason = None
+    else:
+        executable = protected
+        withheld_orders = [order for order in orders if id(order) not in protected_ids]
+        withhold_reason = _chain_sentence(instructions_ok, sessions, reason)
+    action, idle = _action_state(
+        fresh=fresh,
+        orders=orders,
+        executable=executable,
+        instructions_ok=instructions_ok,
+        sessions=sessions,
+        reason=reason,
+    )
     return {
         "ok": True,
         "book": BOOK,
         "asOf": day,
         "fresh": fresh,
+        "action": action,
         "idleReason": idle,
         "orders": orders,
+        "executable": executable,
+        "withheld": {"reason": withhold_reason, "orders": withheld_orders},
         "scoreboard": _scoreboard(paper, choice, regime),
         "nextReview": next_review(today),
         "health": health,
+        "context": context if context is not None else _default_context(),
     }
 
 
@@ -140,11 +151,12 @@ def load_operator_book(
     regime: dict[str, Any] | None = None,
     capital: float | None = None,
     chain: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Load files and the homeport adjust list, then build the book.
 
-    The stored strategy mode is read and discarded. Callers may pass rows to
-    keep tests off the real logs.
+    The stored strategy mode is display context, not the order book. Callers
+    may pass rows to keep tests off the real logs.
     """
     _stored_mode()
     if today is None:
@@ -156,12 +168,20 @@ def load_operator_book(
     else:
         as_of = sessions[-1] if sessions else today[:10]
     instructions_ok = True
+    payload: dict[str, Any] = {}
     if adjustments is None:
-        adjustments, instructions_ok = _homeport_adjustments(as_of)
+        adjustments, instructions_ok, payload = _homeport_adjustments(as_of)
     if regime is None:
         regime = _regime(as_of)
     if chain is None:
         chain = read_close_chain(as_of)
+        chain = {**chain, "schedule": _schedule(today, sessions)}
+    if context is None:
+        context = _default_context(
+            mode=_stored_mode(),
+            payload=payload,
+            latest=_latest_confirm(),
+        )
     return build_operator_book(
         today=today,
         as_of=as_of,
@@ -173,6 +193,7 @@ def load_operator_book(
         capital=capital,
         instructions_ok=instructions_ok,
         chain=chain,
+        context=context,
     )
 
 
@@ -183,16 +204,38 @@ def assess_close_chain(
     paper_date: str | None,
     chain: dict[str, Any],
 ) -> dict[str, Any]:
-    """Fill the four close-chain checks. The first failure becomes ``idleReason``."""
+    """Fill the four close-chain checks.
+
+    Before each job's clock, yesterday's artifact is healthy. A skipped pool
+    run is a failure even before 17:30. Coverage still uses
+    ``MIN_BREADTH_COVERAGE``.
+    """
     from data_sync_service.service.state_bucket_track import MIN_BREADTH_COVERAGE
 
+    schedule = chain.get("schedule") if isinstance(chain.get("schedule"), dict) else {}
+    previous = str(schedule.get("previousClose") or "")[:10] or _previous_close(as_of, sessions)
     panel = chain.get("panel") if isinstance(chain.get("panel"), dict) else None
     pool = chain.get("pool") if isinstance(chain.get("pool"), dict) else None
     return {
-        "panel1430": _panel_check(as_of, panel, float(MIN_BREADTH_COVERAGE)),
-        "pool": _pool_check(pool),
-        "parking": _parking_check(bool(chain.get("parking_aligned"))),
-        "paperLog": _paper_check(paper_date, sessions, as_of),
+        "panel1430": _panel_check(
+            as_of,
+            panel,
+            float(MIN_BREADTH_COVERAGE),
+            expected=as_of if schedule.get("panelDue", True) else previous,
+            panel_due=bool(schedule.get("panelDue", True)),
+        ),
+        "pool": _pool_check(pool, pool_due=bool(schedule.get("poolDue", True))),
+        "parking": _parking_check(
+            bool(chain.get("parking_aligned")),
+            parking_due=bool(schedule.get("parkingDue", True)),
+        ),
+        "paperLog": _paper_check(
+            paper_date,
+            sessions
+            if schedule.get("paperDue", True)
+            else [session for session in sessions if session <= previous],
+            as_of if schedule.get("paperDue", True) else previous,
+        ),
     }
 
 
@@ -221,18 +264,25 @@ def _first_health_failure(health: dict[str, Any]) -> str | None:
     return None
 
 
-def _panel_check(as_of: str, panel: dict[str, Any] | None, minimum: float) -> dict[str, Any]:
+def _panel_check(
+    as_of: str,
+    panel: dict[str, Any] | None,
+    minimum: float,
+    *,
+    expected: str,
+    panel_due: bool,
+) -> dict[str, Any]:
     date = str((panel or {}).get("date") or "")[:10] or None
     coverage = _float((panel or {}).get("coverage")) if panel else None
     base = {"date": date, "coverage": coverage, "minCoverage": minimum}
     if panel is None or not date:
         return {**base, "ok": False, "detail": "14:30 面板缺失"}
-    if date != as_of:
-        return {
-            **base,
-            "ok": False,
-            "detail": f"14:30 面板日期不是今日（面板 {date}，收盘 {as_of}）",
-        }
+    if date != expected:
+        if panel_due:
+            detail = f"14:30 面板日期不是今日（面板 {date}，收盘 {as_of}）"
+        else:
+            detail = f"14:30 面板日期不可用（面板 {date}，上一收盘日 {expected}）"
+        return {**base, "ok": False, "detail": detail}
     if coverage is None or coverage < minimum:
         shown = "缺失" if coverage is None else f"{coverage:.4g}"
         return {
@@ -240,15 +290,32 @@ def _panel_check(as_of: str, panel: dict[str, Any] | None, minimum: float) -> di
             "ok": False,
             "detail": f"14:30 面板覆盖率 {shown} 低于全市场门槛 {minimum:.4g}",
         }
-    return {**base, "ok": True, "detail": f"14:30 面板 {date} 覆盖率 {coverage:.4g}"}
+    if not panel_due and date != as_of:
+        detail = f"14:30 前沿用上一收盘日面板 {date}"
+    else:
+        detail = f"14:30 面板 {date} 覆盖率 {coverage:.4g}"
+    return {**base, "ok": True, "detail": detail}
 
 
-def _pool_check(pool: dict[str, Any] | None) -> dict[str, Any]:
+def _pool_check(pool: dict[str, Any] | None, *, pool_due: bool) -> dict[str, Any]:
     skipped = bool((pool or {}).get("skipped"))
     applied = bool((pool or {}).get("applied"))
+    if skipped:
+        return {"ok": False, "detail": "自选池运行被跳过", "skipped": True, "applied": False}
+    if not pool_due and not applied:
+        return {
+            "ok": True,
+            "detail": "自选池尚未到盘后应用时点",
+            "skipped": False,
+            "applied": False,
+        }
     if pool is None or not applied:
-        detail = "自选池运行被跳过" if skipped else "自选池没有已应用的运行"
-        return {"ok": False, "detail": detail, "skipped": skipped, "applied": False}
+        return {
+            "ok": False,
+            "detail": "自选池没有已应用的运行",
+            "skipped": False,
+            "applied": False,
+        }
     return {
         "ok": True,
         "detail": "自选池来自一次已应用且未跳过的运行",
@@ -257,7 +324,9 @@ def _pool_check(pool: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _parking_check(aligned: bool) -> dict[str, Any]:
+def _parking_check(aligned: bool, *, parking_due: bool) -> dict[str, Any]:
+    if not parking_due:
+        return {"ok": True, "detail": "停车镜像尚未到盘后对齐时点", "aligned": aligned}
     if aligned:
         return {"ok": True, "detail": "停车镜像已对齐", "aligned": True}
     return {"ok": False, "detail": "停车镜像未对齐", "aligned": False}
@@ -319,6 +388,148 @@ def _parking_aligned(as_of: str) -> bool:
     return bool(isinstance(recon, dict) and recon.get("ok"))
 
 
+def _tagged_orders(
+    adjustments: list[dict[str, Any]], capital: float | None
+) -> tuple[list[dict[str, Any]], list[bool]]:
+    orders: list[dict[str, Any]] = []
+    flags: list[bool] = []
+    for row in adjustments:
+        if not isinstance(row, dict):
+            continue
+        built = orders_from_adjustments([row], capital=capital)
+        if not built:
+            continue
+        orders.append(built[0])
+        flags.append(_protected_exit(built[0], row))
+    return orders, flags
+
+
+def _protected_exit(order: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Trail and hard exits stay visible when the close chain is stale."""
+    if order.get("side") != "SELL":
+        return False
+    if order.get("reasonCode") in {"parking_trail_exit", "trail_watch"}:
+        return True
+    if row.get("mustAct") or row.get("pendingOpenSell") or row.get("trailExit"):
+        return True
+    text = f"{row.get('reason') or ''} {row.get('why') or ''}"
+    return any(token in text for token in ("止损", "回撤", "硬退出", "移动止损"))
+
+
+def _chain_sentence(instructions_ok: bool, sessions: list[str], reason: str | None) -> str:
+    if not instructions_ok:
+        return "链路未就绪：母港指令不可用"
+    if not sessions:
+        return "链路未就绪：看不到最近收盘日"
+    if reason:
+        return f"链路未就绪：{reason}"
+    return "链路未就绪"
+
+
+def _action_state(
+    *,
+    fresh: bool,
+    orders: list[dict[str, Any]],
+    executable: list[dict[str, Any]],
+    instructions_ok: bool,
+    sessions: list[str],
+    reason: str | None,
+) -> tuple[str, str | None]:
+    if executable:
+        if fresh:
+            return "pending", "有待执行的买卖"
+        return "pending", _chain_sentence(instructions_ok, sessions, reason)
+    if not fresh:
+        return "not_ready", _chain_sentence(instructions_ok, sessions, reason)
+    if orders:
+        return "pending", "有待执行的买卖"
+    return "no_adjustment", "今日无需调整"
+
+
+def _previous_close(as_of: str, sessions: list[str]) -> str:
+    earlier = [session for session in sessions if session < as_of]
+    return earlier[-1] if earlier else as_of
+
+
+def _schedule(today: str, sessions: list[str]) -> dict[str, Any]:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    minutes = now.hour * 60 + now.minute
+    day = today[:10]
+    return {
+        "panelDue": minutes >= 14 * 60 + 30,
+        "poolDue": minutes >= 17 * 60 + 30,
+        "parkingDue": minutes >= 18 * 60 + 20,
+        "paperDue": minutes >= 19 * 60 + 25,
+        "previousClose": _previous_close(day, sessions),
+    }
+
+
+def _default_context(
+    *,
+    mode: str | None = None,
+    payload: dict[str, Any] | None = None,
+    latest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    from data_sync_service.service.harbor import TRAIL_PCT
+
+    body = payload or {}
+    risk = body.get("riskGates") if isinstance(body.get("riskGates"), dict) else {}
+    sleeve = body.get("sleeve") if isinstance(body.get("sleeve"), dict) else {}
+    pick = sleeve.get("pick") if isinstance(sleeve.get("pick"), dict) else {}
+    return {
+        "judgmentBrief": "GET /v1/agent/judgment-brief",
+        "decisionContract": "GET /v1/agent/decision-contract",
+        "decisionLog": "GET /v1/agent/decision-log?lookback=3",
+        "note": "判断以判断包为准。本对象只摘要今天做什么，不替代判断包。",
+        "mode": mode or None,
+        "timeline": "homeport_m30",
+        "orderBook": "homeport",
+        "sleeve": {
+            "action": sleeve.get("action"),
+            "idlePct": sleeve.get("idlePct"),
+            "parkPct": sleeve.get("parkPct"),
+            "symbol": sleeve.get("symbol") or pick.get("symbol"),
+            "pickKey": pick.get("key") or sleeve.get("pickKey"),
+            "trailExit": sleeve.get("action") == "SELL_TO_REPO",
+            "pendingOpenSell": sleeve.get("pendingOpenSell"),
+            "summary": body.get("summary"),
+        },
+        "fillClock": _fill_clock_label(sleeve),
+        "stops": {
+            "trailPct": TRAIL_PCT,
+            "cooldownSessions": 0,
+            "note": "冻结出场和跟踪止损出场保留在 orders 里，不被新鲜度检查藏掉。",
+        },
+        "whip": risk.get("sameKeyRebuy"),
+        "gates": "A股/港股闸门见判断包 gate.cn / gate.hk，两市分开读。",
+        "latestConfirm": latest,
+        "priceBasis": {
+            "researchClose": "daily 前复权收盘，只用于研究和净值",
+            "tradable": "涨停价、一字判定和成交价用未复权。研究收盘价不能直接当可成交净价。",
+        },
+    }
+
+
+def _fill_clock_label(sleeve: dict[str, Any]) -> str:
+    pending = bool(sleeve.get("pendingOpenSell"))
+    action = str(sleeve.get("action") or "").upper()
+    hint = str(sleeve.get("executeHint") or "").strip()
+    if pending or action == "SELL_TO_REPO":
+        return hint or "次日开盘卖出。paper 收盘不是成交价。"
+    if action in {"", "HOLD", "NONE"} and not hint:
+        return "无需操作。研究收盘价不是可成交净价。"
+    return hint or "见 GET /v1/agent/decision-contract 的 fillClock。paper 收盘不是成交价。"
+
+
+def _latest_confirm() -> dict[str, Any] | None:
+    from data_sync_service.service.agent_decision_log import latest_confirm_ref
+
+    return latest_confirm_ref()
+
+
 def _stored_mode() -> str:
     try:
         from data_sync_service.api.settings_routes import selected_strategy_mode
@@ -344,15 +555,17 @@ def _closed_sessions(today: str) -> tuple[str, list[str]]:
         return day.isoformat(), []
 
 
-def _homeport_adjustments(as_of: str) -> tuple[list[dict[str, Any]], bool]:
+def _homeport_adjustments(as_of: str) -> tuple[list[dict[str, Any]], bool, dict[str, Any]]:
     try:
         from data_sync_service.service.daily_adjust import compose_daily_adjust
 
         payload = compose_daily_adjust("homeport", trade_date=as_of)
-        rows = payload.get("adjustments") if isinstance(payload, dict) else None
-        return [r for r in (rows or []) if isinstance(r, dict)], True
+        if not isinstance(payload, dict):
+            return [], False, {}
+        rows = payload.get("adjustments")
+        return [r for r in (rows or []) if isinstance(r, dict)], True, payload
     except Exception:  # noqa: BLE001
-        return [], False
+        return [], False, {}
 
 
 def _regime(as_of: str) -> dict[str, Any]:

@@ -506,7 +506,7 @@ describe('PortfolioHealthCard M30 ops (homeport)', () => {
     },
   };
 
-  it('shows 今日不动作 and hides the checklist when the close chain is stale', async () => {
+  it('keeps the checklist visible when the close chain is stale', async () => {
     operatorBookMock.useOperatorBookQuery.mockReturnValue({
       data: {
         fresh: false,
@@ -518,10 +518,10 @@ describe('PortfolioHealthCard M30 ops (homeport)', () => {
     fetchPortfolioHealth.mockResolvedValue({ ...ROTATE_HEALTH } as never);
     renderCard({ mode: 'homeport' });
     const conclusion = await screen.findByTestId('ops-conclusion');
-    expect(conclusion.textContent).toContain('今日不动作');
+    expect(conclusion.textContent).toContain('链路未就绪');
     expect(conclusion.textContent).toContain('14:30 面板日期不是今日');
-    expect(screen.queryAllByTestId('m30-ops-row')).toHaveLength(0);
-    expect(screen.queryAllByTestId('ops-record')).toHaveLength(0);
+    expect(conclusion.textContent).not.toContain('今日不动作');
+    expect(screen.queryAllByTestId('m30-ops-row').length).toBeGreaterThan(0);
   });
 
   it('shows a one-line verdict plus a sells-first checklist with amounts', async () => {
