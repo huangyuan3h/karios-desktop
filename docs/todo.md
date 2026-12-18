@@ -24,7 +24,7 @@
 | 研究 / 展示 | 星舰 B（观察·待复活）、稳健星舰 H2-a25（K3 风险 REJECT）、星港 0.2、2 状态 regime（paper 2026-11-13 启动）；**不接 Live** |
 | 回测 / 验证 | 三窗 walk-forward + 冻结 baseline；[验证门控 v2](./backtests/validation-gates-v2-2026-09-16.md) 为裁决标准（`--verdict v2` 工具化仍待 OPT-213）；历史 REJECT 见 [SUMMARY](./backtests/SUMMARY.md) |
 | 执行 | paper 账本 + 人工确认/人工下单，**无自动券商下单**；真实账户由人执行 |
-| 工程 | P0/P1 修复进行中：S3 live/backtest parity（配置单源、总敞口、流动性、对账）与 Web/Agent 访问边界；其余见 checklist |
+| 工程 | P0/P1 修复已落地（2026-12-18）：S3 配置单源、live 总敞口/流动性/对账 parity、文档当前事实、Web/Agent 两套 key + loopback 常驻服务；其余见 checklist |
 
 **现在最重要的三件事**
 
