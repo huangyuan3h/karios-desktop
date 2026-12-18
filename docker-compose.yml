@@ -23,7 +23,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin123}
       POSTGRES_DB: ${POSTGRES_DB:-karios-desktop}
     ports:
-      - '${POSTGRES_PORT:-5432}:5432'
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
     volumes:
       - postgres-data:/var/lib/postgresql/data
     networks:
@@ -45,7 +45,7 @@ services:
       PGADMIN_CONFIG_SERVER_MODE: 'False'
       PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: 'False'
     ports:
-      - '${PGADMIN_PORT:-8081}:80'
+      - '127.0.0.1:${PGADMIN_PORT:-8081}:80'
     volumes:
       - pgadmin-data:/var/lib/pgadmin
     networks:
@@ -59,7 +59,7 @@ services:
     image: diygod/rsshub:latest
     container_name: karios-rsshub
     ports:
-      - '${RSSHUB_PORT:-1200}:1200'
+      - '127.0.0.1:${RSSHUB_PORT:-1200}:1200'
     environment:
       NODE_ENV: production
       CACHE_TYPE: memory
@@ -111,7 +111,7 @@ services:
       # the macOS host's Chrome without bundling it in the image.
       TV_CHROME_CDP_URL: ${TV_CHROME_CDP_URL:-http://host.docker.internal:9222}
     ports:
-      - '${DATA_SYNC_PORT:-4330}:4330'
+      - '127.0.0.1:${DATA_SYNC_PORT:-4330}:4330'
     # OPT-125: /healthz runs check_db() through the connection pool, so this
     # gate is green only when the pool can actually check out a connection
     # (and desktop-ui's service_healthy gate on data-sync becomes real).
@@ -144,7 +144,7 @@ services:
       PORT: 4310
       NODE_ENV: production
     ports:
-      - '${AI_SERVICE_PORT:-4310}:4310'
+      - '127.0.0.1:${AI_SERVICE_PORT:-4310}:4310'
     networks:
       - karios-net
     restart: unless-stopped
@@ -160,7 +160,7 @@ services:
     container_name: karios-desktop-ui
     image: karios/desktop-ui:latest
     ports:
-      - '${DESKTOP_UI_PORT:-8080}:8080'
+      - '127.0.0.1:${DESKTOP_UI_PORT:-8080}:8080'
     networks:
       - karios-net
     depends_on:

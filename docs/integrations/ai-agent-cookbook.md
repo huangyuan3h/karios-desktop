@@ -15,6 +15,15 @@
 >
 > 下面原来的四个业务端点是原料，不是下单依据。
 
+> **本机部署的两道门（2026-12-18）**
+>
+> - **人类 Web**：`https://karios.it-t.xyz`，使用浏览器里输入的 `X-Karios-Key`（网关密码）。
+> - **Agent**：使用 `https://agent.it-t.xyz` + `Authorization: Bearer <KARIOS_AGENT_READ_KEY>`。
+>   Agent key 只允许 `GET/HEAD` 的 `/v1/*` 与 `/settings/strategy-mode`；另显式保留
+>   `POST /v1/agent/daily-confirm`（确认日志，不改仓）。不放行 `/api/*`、`/ai/*`、`/docs` 或其他写入。
+> - 新 key 保存在本机 `~/.karios/agent-read-key`（0600），只给 agent；不要复用网页密码。
+>   若仍用旧 `karios.it-t.xyz` + `X-Karios-Key`，那还是网页身份——请迁到 `agent.it-t.xyz`。
+
 ---
 
 ## 0. TL;DR
