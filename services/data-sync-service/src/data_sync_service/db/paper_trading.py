@@ -249,11 +249,13 @@ def list_paper_trades(
     *,
     status: str | None = None,
     since: str | None = None,
-    limit: int = 50,
+    limit: int | None = 50,
     market: str | None = None,
+    source: str | None = None,
 ) -> list[dict[str, Any]]:
-    """List paper trades, optionally filtered by status, entry_date >= since
-    and market ('CN' | 'HK'). Ordered by entry_date DESC, then created_at DESC."""
+    """List paper trades, optionally filtered by status, entry_date >= since,
+    market ('CN' | 'HK') and source. Ordered by entry_date DESC, then created_at
+    DESC. ``limit=None`` disables the default 50-row cap for book-level checks."""
     ensure_tables()
     clauses: list[str] = []
     params: list[Any] = []
@@ -270,14 +272,20 @@ def list_paper_trades(
             raise ValueError(f"market must be one of {MARKETS} (got {market!r})")
         clauses.append("market = %s")
         params.append(market)
+    if source:
+        if source not in SOURCES:
+            raise ValueError(f"source must be one of {SOURCES} (got {source!r})")
+        clauses.append("source = %s")
+        params.append(source)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    params.append(int(limit))
     sql = f"""
         SELECT * FROM {PAPER_TRADES_TABLE}
         {where}
         ORDER BY entry_date DESC, created_at DESC
-        LIMIT %s
     """
+    if limit is not None:
+        sql += " LIMIT %s"
+        params.append(int(limit))
     with get_connection() as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(sql, params)

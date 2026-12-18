@@ -55,9 +55,12 @@ def _patch_day_gates(*, regime="Strong", flow_ok=True, mainline=None):
         ),
         _load_rs_ranks=lambda cfg, cal, universe: {day: {ts: 0.8 for ts in universe}},
         _load_industries=lambda ts_codes: {ts: "计算机" for ts in ts_codes},
+        _load_avg_amount=lambda cfg, cal, universe: {day: {ts: 10.0 for ts in universe}},
         # Circuit reads live paper rows — neutralize here (dedicated circuit
         # tests cover it with mocked ledgers); these tests target other gates.
         _circuit_blocked=lambda **kwargs: False,
+        # Open paper rows are a DB seam; the budget tests override this.
+        _s3_open_holds=lambda **kwargs: [],
     )
 
 
@@ -1451,3 +1454,172 @@ class TestPoolCaliber:
             ):
                 pool = paper_s3.build_s3_candidates(trade_date=day, gate_mode="pool")
         assert [c["symbol"] for c in pool] == [CN_A]
+
+
+def test_build_s3_candidates_enforces_liquidity_floor() -> None:
+    day = "2026-08-07"
+    with (
+        _patch_day_gates(),
+        patch.object(
+            paper_s3,
+            "_load_avg_amount",
+            return_value={day: {"600001.SH": 0.4, "600002.SH": 0.8}},
+        ),
+    ):
+        paper_s3._load_today_scores.return_value = {CN_A: 90.0, CN_B: 80.0}
+        out = paper_s3.build_s3_candidates(trade_date=day)
+    assert [c["symbol"] for c in out] == [CN_B]
+
+    # Missing 60-day turnover is fail-closed (same as the engine).
+    with (
+        _patch_day_gates(),
+        patch.object(
+            paper_s3,
+            "_load_avg_amount",
+            return_value={day: {"600002.SH": 0.8}},
+        ),
+    ):
+        paper_s3._load_today_scores.return_value = {CN_A: 90.0, CN_B: 80.0}
+        out = paper_s3.build_s3_candidates(trade_date=day)
+    assert [c["symbol"] for c in out] == [CN_B]
+
+
+def test_s3_open_budget_counts_exposure_but_not_add_slots() -> None:
+    holds = [
+        {**_s3_hold(CN_A, "600001.SH", 10.0), "sleevePct": 0.10},
+        {
+            **_s3_hold(CN_A, "600001.SH", 10.0, why="S-3 pyramid-add (main leg +8%)"),
+            "sleevePct": 0.05,
+        },
+        {**_s3_hold(CN_B, "600002.SH", 10.0), "sleevePct": 0.10},
+    ]
+    assert paper_s3._s3_main_leg_symbols(holds) == {CN_A, CN_B}
+    assert paper_s3._s3_open_exposure(holds) == pytest.approx(0.25)
+
+
+def test_pyramid_add_uses_stored_main_sleeve_and_respects_cash_cap() -> None:
+    holds = [{**_s3_hold(CN_A, "600001.SH", 10.0), "sleevePct": 0.125}]
+    with (
+        patch.object(paper_s3, "insert_paper_trade") as insert,
+        patch.object(paper_s3, "PYRAMID_ENABLED", True),
+    ):
+        n = paper_s3._pyramid_adds(
+            day="2026-08-07",
+            holds=holds,
+            closes={"600001.SH": 11.0},
+            sleeve_scale=0.4,
+        )
+    assert n == 1
+    assert insert.call_args.kwargs["sleeve_pct"] == pytest.approx(0.0625)
+
+    # 96% main + 48% add > 100%: no add.
+    full_book = [{**_s3_hold(CN_A, "600001.SH", 10.0), "sleevePct": 0.96}]
+    with (
+        patch.object(paper_s3, "insert_paper_trade") as insert,
+        patch.object(paper_s3, "PYRAMID_ENABLED", True),
+    ):
+        n = paper_s3._pyramid_adds(
+            day="2026-08-07",
+            holds=full_book,
+            closes={"600001.SH": 11.0},
+        )
+    assert n == 0
+    insert.assert_not_called()
+
+
+def _intake_fill():
+    return {
+        "entry_date": "2026-08-08",
+        "entry_price": 10.6,
+        "pending_open_fill": False,
+        "signal_snapshot": {"entryMode": "next_open", "pendingOpenFill": False},
+    }
+
+
+def test_run_intake_s3_stops_at_max_positions() -> None:
+    holds = [
+        {
+            "symbol": f"CN:6001{i:02d}",
+            "tsCode": f"6001{i:02d}.SH",
+            "entryPrice": 10.0,
+            "sleevePct": 0.05,
+            "whyAtEntry": "",
+        }
+        for i in range(10)
+    ]
+    with (
+        _patch_day_gates(),
+        patch.object(paper_s3, "_s3_open_holds", return_value=holds),
+        patch.object(paper_s3, "insert_paper_trade") as insert,
+        patch.object(
+            paper_s3,
+            "fetch_last_ohlcv_batch",
+            return_value={"600001.SH": [("2026-08-07", 10, 10, 10, 10.5, 1000)]},
+        ),
+        patch(
+            "data_sync_service.service.paper_entry_fill.resolve_next_open_fill",
+            return_value=_intake_fill(),
+        ),
+    ):
+        paper_s3._load_today_scores.return_value = {CN_A: 90.0}
+        summary = paper_s3.run_intake_s3(trade_date="2026-08-07")
+    assert summary["inserted"] == 0
+    assert summary["skippedReasons"]["sleeve"] == 1
+    insert.assert_not_called()
+
+
+def test_run_intake_s3_stops_at_cash_cap() -> None:
+    holds = [
+        {
+            **_s3_hold("CN:600099", "600099.SH", 10.0),
+            "sleevePct": 0.95,
+        }
+    ]
+    with (
+        _patch_day_gates(),
+        patch.object(paper_s3, "_s3_open_holds", return_value=holds),
+        patch.object(paper_s3, "insert_paper_trade") as insert,
+        patch.object(
+            paper_s3,
+            "fetch_last_ohlcv_batch",
+            return_value={"600001.SH": [("2026-08-07", 10, 10, 10, 10.5, 1000)]},
+        ),
+        patch(
+            "data_sync_service.service.paper_entry_fill.resolve_next_open_fill",
+            return_value=_intake_fill(),
+        ),
+    ):
+        paper_s3._load_today_scores.return_value = {CN_A: 90.0}
+        summary = paper_s3.run_intake_s3(trade_date="2026-08-07")
+    assert summary["inserted"] == 0
+    assert summary["skippedReasons"]["cash_cap"] == 1
+    insert.assert_not_called()
+
+
+def test_run_intake_s3_fails_closed_when_holdings_snapshot_fails() -> None:
+    with (
+        _patch_day_gates(),
+        patch.object(paper_s3, "_s3_open_holds", side_effect=RuntimeError("db down")),
+        patch.object(paper_s3, "insert_paper_trade") as insert,
+    ):
+        paper_s3._load_today_scores.return_value = {CN_A: 90.0}
+        summary = paper_s3.run_intake_s3(trade_date="2026-08-07")
+    assert summary["inserted"] == 0
+    assert summary["skippedReasons"]["holdings-unavailable"] == 1
+    insert.assert_not_called()
+
+
+def test_circuit_reads_only_its_own_s3_source() -> None:
+    with patch("data_sync_service.service.paper_s3.list_paper_trades", return_value=[]) as m:
+        assert paper_s3._circuit_blocked(as_of="2026-08-07", market="HK") is False
+    m.assert_called_once_with(status="closed", market="HK", source="S3HK", limit=None)
+
+
+def test_s3_open_holds_reads_full_source_book() -> None:
+    rows = [
+        {"symbol": CN_A, "source": "S3"},
+        {"symbol": CN_B, "source": "S3HK"},
+    ]
+    with patch("data_sync_service.db.paper_trading.list_paper_trades", return_value=rows) as m:
+        assert paper_s3._s3_open_holds("S3") == [rows[0]]
+    m.assert_called_once_with(status="open", source="S3", limit=None)

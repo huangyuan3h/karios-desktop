@@ -18,7 +18,7 @@ from statistics import median
 from typing import Any
 
 from data_sync_service.db.daily import fetch_ohlcv_batch_between
-from data_sync_service.db.paper_trading import list_paper_trades
+from data_sync_service.db.paper_trading import SOURCE_S3, SOURCE_S3_HK, list_paper_trades
 from data_sync_service.service.backtest_engine import BacktestConfig, BacktestData, simulate
 from data_sync_service.service.paper_trading import _resolve_ts_code
 from data_sync_service.service.strategy_config import (
@@ -93,9 +93,17 @@ def _is_parking_symbol(symbol: str) -> bool:
 
 
 def _paper_holdings_on(day: str) -> dict[str, dict]:
-    """symbol -> row for paper trades open on `day` (S-3 stock legs only)."""
+    """symbol -> row for paper trades open on `day` (S-3 stock legs only).
+
+    Only the two S-3 source lines belong to this reconciliation. TV / ALPHA /
+    MANUAL are separate paper books, and parking has its own recon. Read the
+    full open book (no default 50-row cap) so older legs cannot silently
+    become "missing".
+    """
     out: dict[str, dict] = {}
-    for row in list_paper_trades():
+    for row in list_paper_trades(limit=None):
+        if row.get("source") not in (SOURCE_S3, SOURCE_S3_HK):
+            continue
         sym = str(row.get("symbol"))
         if _is_parking_symbol(sym):
             continue
