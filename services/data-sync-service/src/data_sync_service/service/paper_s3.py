@@ -355,7 +355,11 @@ def _circuit_blocked(*, as_of: str, market: str = "CN") -> bool:
 
     cutoff = (date.fromisoformat(as_of) - timedelta(days=S3_CIRCUIT_WINDOW_DAYS)).isoformat()
     source = SOURCE_S3_HK if market == "HK" else SOURCE_S3
-    closed = list_paper_trades(status="closed", market=market, source=source, limit=None)
+    closed = [
+        r
+        for r in list_paper_trades(status="closed", market=market, source=source, limit=None)
+        if not _is_parking_sleeve_symbol(r.get("symbol"))
+    ]
     recent = []
     for r in closed:
         cd = str(r.get("closeDate") or r.get("close_date") or "")
@@ -617,14 +621,26 @@ def build_s3_candidates(
 
 
 def _s3_open_holds(source: str = SOURCE_S3) -> list[dict[str, Any]]:
-    """Open paper trades that follow the S-3 strategy (source='S3' / 'S3HK')."""
+    """Open S-3 stock legs (source='S3' / 'S3HK'); exclude parking sleeves.
+
+    The parking mirror historically also writes source='S3' with a percentage
+    sleeve (e.g. 100.0 for a 100% idle parking leg). It is not an S-3 stock
+    position, so it must not consume a stock slot or the 100% stock cash cap.
+    """
     from data_sync_service.db.paper_trading import list_paper_trades
 
     return [
         r
         for r in list_paper_trades(status="open", source=source, limit=None)
-        if r.get("source") == source
+        if r.get("source") == source and not _is_parking_sleeve_symbol(r.get("symbol"))
     ]
+
+
+def _is_parking_sleeve_symbol(symbol: object) -> bool:
+    """True for the four parking ETFs even when the mirror tagged them source=S3."""
+    from data_sync_service.service.multi_asset_sleeve import multi_key_for_symbol
+
+    return multi_key_for_symbol(str(symbol or "")) is not None
 
 
 def _s3_row_sleeve_pct(row: dict[str, Any]) -> float:

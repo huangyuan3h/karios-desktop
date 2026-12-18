@@ -1615,10 +1615,29 @@ def test_circuit_reads_only_its_own_s3_source() -> None:
     m.assert_called_once_with(status="closed", market="HK", source="S3HK", limit=None)
 
 
+def test_circuit_ignores_parking_rows_tagged_source_s3() -> None:
+    closed = [
+        {
+            "symbol": "ETF:511260",
+            "status": "closed",
+            "closeDate": "2026-08-01",
+            "pnlPct": -30.0,
+        }
+    ] * 3
+    with patch("data_sync_service.service.paper_s3.list_paper_trades", return_value=closed):
+        assert paper_s3._circuit_blocked(as_of="2026-08-07") is False
+
+
 def test_s3_open_holds_reads_full_source_book() -> None:
     rows = [
         {"symbol": CN_A, "source": "S3"},
         {"symbol": CN_B, "source": "S3HK"},
+        {
+            "symbol": "ETF:511260",
+            "source": "S3",
+            "whyAtEntry": "multi-sleeve: BOND10 mom60 1.19% 60/200+5d",
+            "sleevePct": 100.0,
+        },
     ]
     with patch("data_sync_service.db.paper_trading.list_paper_trades", return_value=rows) as m:
         assert paper_s3._s3_open_holds("S3") == [rows[0]]
