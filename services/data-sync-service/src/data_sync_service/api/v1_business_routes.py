@@ -32,7 +32,7 @@ from ..db import execution_journal as ej_db
 from ..db import paper_trading as pt_db
 from ..db.watchlist_automation import list_registry
 from ..service.execution_source import aggregate_source_stats
-from ..service.paper_s3 import run_intake_s3
+from ..service.paper_s3 import S3_MAX_POSITIONS, run_intake_s3
 from ..service.paper_trading import compute_stats as pt_compute_stats
 from ..service.portfolio_health import build_portfolio_health
 from ..service.trendok import compute_trendok_for_symbols
@@ -711,10 +711,10 @@ def paper_s3_intake(
         description="ISO date (YYYY-MM-DD) to run the S-3 rules for; default today.",
     ),
     maxPositions: int = Query(
-        default=20,
+        default=S3_MAX_POSITIONS,
         ge=1,
-        le=100,
-        description="Max simultaneous S-3 candidates per run (S-3 backtest cap).",
+        le=S3_MAX_POSITIONS,
+        description="Max simultaneous S-3 candidates per run (capped at S3_MAX_POSITIONS).",
     ),
 ) -> dict:
     """Run the S-3 entry rules (score>=65 · RS>=50% · regime!=Weak · mainline ·

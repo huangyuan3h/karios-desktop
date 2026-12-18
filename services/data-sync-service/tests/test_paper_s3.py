@@ -94,18 +94,14 @@ def test_build_s3_candidates_blocks_weak_regime() -> None:
         assert paper_s3.build_s3_candidates(trade_date="2026-08-07") == []
 
 
-def test_build_s3_candidates_red_light_requires_explicit_frozen_config(monkeypatch) -> None:
-    """The frozen S3_CONFIG has no light_red_block, so live must not add one.
-
-    The OPT-094 branch remains available, but enabling it requires putting
-    ``light_red_block: True`` into the canonical config and re-freezing.
-    """
-    assert paper_s3.S3_LIGHT_RED_BLOCK is False
+def test_build_s3_candidates_blocks_red_light_by_default() -> None:
+    """Live keeps the OPT-094 red-light defence ON (S3_LIGHT_RED_BLOCK=True)
+    until a dedicated pre-registered re-freeze writes ``light_red_block``
+    into the frozen S3_CONFIG."""
+    assert paper_s3.S3_LIGHT_RED_BLOCK is True
     with _patch_day_gates():
         paper_s3._load_today_scores.return_value = {CN_A: 90.0}
         with patch("data_sync_service.service.paper_s3._index_light_red", return_value=True):
-            assert paper_s3.build_s3_candidates(trade_date="2026-08-07", market="CN") != []
-            monkeypatch.setattr(paper_s3, "S3_LIGHT_RED_BLOCK", True)
             assert paper_s3.build_s3_candidates(trade_date="2026-08-07", market="CN") == []
         # HK ignores the CN red-light check entirely.
         paper_s3._load_today_scores.return_value = {"HK:00622": 90.0}
@@ -1384,7 +1380,7 @@ def test_circuit_blocked_hk_losing_streak() -> None:
     ]
     with patch("data_sync_service.service.paper_s3.list_paper_trades", return_value=closed) as m:
         assert paper_s3._circuit_blocked(as_of="2026-08-07", market="HK") is True
-        assert m.call_args.kwargs.get("market") == "HK"
+        assert "source" not in m.call_args.kwargs
 
 
 def test_circuit_hk_ignores_cn_book() -> None:
@@ -1497,6 +1493,13 @@ def test_s3_open_budget_counts_exposure_but_not_add_slots() -> None:
     assert paper_s3._s3_open_exposure(holds) == pytest.approx(0.25)
 
 
+def test_s3_row_sleeve_pct_normalizes_percent_and_fraction() -> None:
+    assert paper_s3._s3_row_sleeve_pct({"sleevePct": 10.0}) == pytest.approx(0.10)
+    assert paper_s3._s3_row_sleeve_pct({"sleevePct": 0.10}) == pytest.approx(0.10)
+    assert paper_s3._s3_row_sleeve_pct({"sleeve_pct": 5.0}) == pytest.approx(0.05)
+    assert paper_s3._s3_row_sleeve_pct({}) == pytest.approx(paper_s3.S3_POSITION_PCT)
+
+
 def test_pyramid_add_uses_stored_main_sleeve_and_respects_cash_cap() -> None:
     holds = [{**_s3_hold(CN_A, "600001.SH", 10.0), "sleevePct": 0.125}]
     with (
@@ -1568,6 +1571,56 @@ def test_run_intake_s3_stops_at_max_positions() -> None:
     insert.assert_not_called()
 
 
+def test_run_intake_s3_clamps_max_positions_to_s3_cap() -> None:
+    scores = {f"CN:6001{i:02d}": 95.0 - i for i in range(15)}
+    inserted: list[dict] = []
+
+    def fake_insert(**kw):
+        inserted.append(kw)
+        return {"symbol": kw["symbol"]}
+
+    with (
+        _patch_day_gates(),
+        patch.object(paper_s3, "insert_paper_trade", side_effect=fake_insert),
+        patch.object(paper_s3, "_lookup_stock_basic", return_value=({}, {})),
+        patch.object(
+            paper_s3,
+            "fetch_last_ohlcv_batch",
+            side_effect=lambda ts_codes, days=2: {
+                ts: [("2026-08-07", 10, 10, 10, 10.5, 1000)] for ts in ts_codes
+            },
+        ),
+        patch(
+            "data_sync_service.service.paper_entry_fill.resolve_next_open_fill",
+            return_value=_intake_fill(),
+        ),
+    ):
+        paper_s3._load_today_scores.return_value = scores
+        summary = paper_s3.run_intake_s3(trade_date="2026-08-07", max_positions=20)
+    assert paper_s3.S3_MAX_POSITIONS == 10
+    assert len(inserted) == 10
+    assert summary["inserted"] == 10
+    assert summary["candidates"] == 10
+
+
+def test_s3_intake_route_defaults_to_s3_max_and_rejects_bypass() -> None:
+    from fastapi.testclient import TestClient  # type: ignore[import-not-found]
+
+    from data_sync_service.main import app  # type: ignore[import-not-found]
+
+    client = TestClient(app)
+    with patch(
+        "data_sync_service.api.v1_business_routes.run_intake_s3",
+        return_value={"inserted": 0},
+    ) as m:
+        resp = client.post("/v1/paper/s3-intake")
+        assert resp.status_code == 200
+        assert m.call_args.kwargs["max_positions"] == paper_s3.S3_MAX_POSITIONS == 10
+
+        blocked = client.post("/v1/paper/s3-intake?maxPositions=20")
+        assert blocked.status_code == 422
+
+
 def test_run_intake_s3_stops_at_cash_cap() -> None:
     holds = [
         {
@@ -1612,7 +1665,7 @@ def test_run_intake_s3_fails_closed_when_holdings_snapshot_fails() -> None:
 def test_circuit_reads_only_its_own_s3_source() -> None:
     with patch("data_sync_service.service.paper_s3.list_paper_trades", return_value=[]) as m:
         assert paper_s3._circuit_blocked(as_of="2026-08-07", market="HK") is False
-    m.assert_called_once_with(status="closed", market="HK", source="S3HK", limit=None)
+    m.assert_called_once_with(status="closed", limit=None)
 
 
 def test_circuit_ignores_parking_rows_tagged_source_s3() -> None:
@@ -1626,6 +1679,53 @@ def test_circuit_ignores_parking_rows_tagged_source_s3() -> None:
     ] * 3
     with patch("data_sync_service.service.paper_s3.list_paper_trades", return_value=closed):
         assert paper_s3._circuit_blocked(as_of="2026-08-07") is False
+
+
+def _legacy_closed_losers(symbol_prefix: str):
+    return [
+        {
+            "symbol": f"{symbol_prefix}{i}",
+            "source": None,
+            "status": "closed",
+            "closeDate": d,
+            "pnlPct": pnl,
+        }
+        for i, (d, pnl) in enumerate(
+            [
+                ("2026-07-20", -8.0),
+                ("2026-07-25", -8.0),
+                ("2026-08-01", -9.0),
+            ]
+        )
+    ]
+
+
+def test_circuit_counts_legacy_null_source_rows_by_symbol_market() -> None:
+    cn_rows = _legacy_closed_losers("CN:60090")
+    with patch("data_sync_service.service.paper_s3.list_paper_trades", return_value=cn_rows):
+        assert paper_s3._circuit_blocked(as_of="2026-08-07", market="CN") is True
+        assert paper_s3._circuit_blocked(as_of="2026-08-07", market="HK") is False
+
+    hk_rows = _legacy_closed_losers("HK:0009")
+    with patch("data_sync_service.service.paper_s3.list_paper_trades", return_value=hk_rows):
+        assert paper_s3._circuit_blocked(as_of="2026-08-07", market="HK") is True
+        assert paper_s3._circuit_blocked(as_of="2026-08-07", market="CN") is False
+
+
+def test_circuit_ignores_legacy_null_source_parking_etf_rows() -> None:
+    closed = [
+        {
+            "symbol": sym,
+            "source": None,
+            "status": "closed",
+            "closeDate": "2026-08-01",
+            "pnlPct": -30.0,
+        }
+        for sym in ("ETF:513350", "511260.SH", "518880", "513110.SH", "513100")
+    ]
+    with patch("data_sync_service.service.paper_s3.list_paper_trades", return_value=closed):
+        assert paper_s3._circuit_blocked(as_of="2026-08-07", market="CN") is False
+        assert paper_s3._circuit_blocked(as_of="2026-08-07", market="HK") is False
 
 
 def test_s3_open_holds_reads_full_source_book() -> None:

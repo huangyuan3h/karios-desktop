@@ -117,6 +117,52 @@ def test_paper_holdings_excludes_other_sources_and_reads_full_book(monkeypatch) 
     assert seen == {"limit": None}
 
 
+def test_paper_holdings_includes_legacy_null_source_stock_rows(monkeypatch) -> None:
+    rows = [
+        {
+            "symbol": "CN:600001",
+            "source": None,
+            "status": "open",
+            "entryDate": "2026-08-05",
+            "market": "CN",
+        },
+        {
+            "symbol": "HK:00700",
+            "source": None,
+            "status": "open",
+            "entryDate": "2026-08-05",
+            "market": "CN",
+        },
+        {
+            "symbol": "CN:600002",
+            "source": "",
+            "status": "open",
+            "entryDate": "2026-08-05",
+        },
+        {
+            "symbol": "ETF:513350",
+            "source": None,
+            "status": "open",
+            "entryDate": "2026-08-05",
+            "market": "CN",
+        },
+        {
+            "symbol": "511260.SH",
+            "source": None,
+            "status": "open",
+            "entryDate": "2026-08-05",
+            "market": "CN",
+        },
+    ]
+    monkeypatch.setattr(recon, "list_paper_trades", lambda **_kwargs: rows)
+    holds = recon._paper_holdings_on("2026-08-07")
+    assert set(holds) == {"CN:600001", "HK:00700", "CN:600002"}
+    assert holds["CN:600001"]["source"] == "S3"
+    assert holds["HK:00700"]["source"] == "S3HK"
+    assert holds["HK:00700"]["market"] == "HK"
+    assert holds["CN:600002"]["source"] == "S3"
+
+
 def test_reconcile_day_ignores_parking_etf(monkeypatch) -> None:
     """Parking legs are a separate sleeve, not S-3 drift (2026-09-17 audit).
 

@@ -102,9 +102,22 @@ def _paper_holdings_on(day: str) -> dict[str, dict]:
     """
     out: dict[str, dict] = {}
     for row in list_paper_trades(limit=None):
-        if row.get("source") not in (SOURCE_S3, SOURCE_S3_HK):
+        sym = str(row.get("symbol") or "")
+        src = row.get("source")
+        if src in (None, ""):
+            # Pre-0018_source_attribution rows carry source=NULL; exclude
+            # parking first, then attribute non-parking stock rows by symbol
+            # market (HK: -> S3HK, else S3).
+            if _is_parking_symbol(sym):
+                continue
+            is_hk = sym.startswith("HK:")
+            row = {
+                **row,
+                "source": SOURCE_S3_HK if is_hk else SOURCE_S3,
+                "market": "HK" if is_hk else "CN",
+            }
+        elif src not in (SOURCE_S3, SOURCE_S3_HK):
             continue
-        sym = str(row.get("symbol"))
         if _is_parking_symbol(sym):
             continue
         if row.get("status") == "open" and _entry(row) <= day:

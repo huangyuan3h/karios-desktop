@@ -67,11 +67,12 @@ S3_MAX_POSITIONS = int(S3_CONFIG["max_positions"])
 # (2022/2023 showed the entry edge turns negative in losing streaks).
 # 2026-08-12: CN line only. 2026-09-09 (TIP-016 B): HK line added
 # (per-line books; walk-forward PASS).
-# 2026-08-12 (OPT-094) made the CN red-light block live-only. The frozen
-# S3_CONFIG does not include it, so a default-on live overlay would make paper
-# differ from the validated baseline. Enable it only by adding
-# "light_red_block": True to S3_CONFIG and re-freezing the baseline.
-S3_LIGHT_RED_BLOCK = bool(S3_CONFIG.get("light_red_block", False))
+# 2026-08-12 (OPT-094): CN red-light block. The frozen S3_CONFIG does not
+# include "light_red_block" yet; live keeps the defensive red-day block ON
+# per OPT-094 and user decision (S3_LIGHT_RED_BLOCK = True), pending a separate
+# pre-registered re-freeze that writes "light_red_block": True into S3_CONFIG
+# to align with the backtest.
+S3_LIGHT_RED_BLOCK = True
 S3_CIRCUIT_PCT = float(S3_CONFIG["drawdown_circuit_pct"])
 S3_CIRCUIT_WINDOW_DAYS = 30
 S3_CIRCUIT_MIN_TRADES = 3
@@ -355,11 +356,19 @@ def _circuit_blocked(*, as_of: str, market: str = "CN") -> bool:
 
     cutoff = (date.fromisoformat(as_of) - timedelta(days=S3_CIRCUIT_WINDOW_DAYS)).isoformat()
     source = SOURCE_S3_HK if market == "HK" else SOURCE_S3
-    closed = [
-        r
-        for r in list_paper_trades(status="closed", market=market, source=source, limit=None)
-        if not _is_parking_sleeve_symbol(r.get("symbol"))
-    ]
+    closed = []
+    for r in list_paper_trades(status="closed", limit=None):
+        sym = str(r.get("symbol") or "")
+        if _is_parking_sleeve_symbol(sym):
+            continue
+        row_source = r.get("source")
+        if row_source in (None, ""):
+            # Pre-0018_source_attribution rows carry source=NULL; attribute
+            # non-parking stock rows by symbol market (HK: -> S3HK, else S3).
+            row_source = SOURCE_S3_HK if sym.startswith("HK:") else SOURCE_S3
+        if row_source != source:
+            continue
+        closed.append(r)
     recent = []
     for r in closed:
         cd = str(r.get("closeDate") or r.get("close_date") or "")
@@ -644,14 +653,17 @@ def _is_parking_sleeve_symbol(symbol: object) -> bool:
 
 
 def _s3_row_sleeve_pct(row: dict[str, Any]) -> float:
-    """Stored sleeve weight; legacy rows without one count at the default 10%."""
+    """Stored sleeve weight as a fraction; legacy rows without one count at
+    the default 10%. Uses sleeve_paper_auto.normalize_sleeve_pct so legacy
+    percent rows (10.0) and fraction rows (0.10) both yield 0.10."""
+    from data_sync_service.service.sleeve_paper_auto import normalize_sleeve_pct
+
     raw = row.get("sleevePct")
     if raw is None:
         raw = row.get("sleeve_pct")
-    try:
-        value = float(raw) if raw is not None else 0.0
-    except (TypeError, ValueError):
-        value = 0.0
+    if raw is None:
+        return S3_POSITION_PCT
+    value = normalize_sleeve_pct(raw) / 100.0
     return value if value > 0 else S3_POSITION_PCT
 
 
@@ -974,6 +986,7 @@ def run_intake_s3(
     from data_sync_service.db.paper_trading import today_iso
 
     source = SOURCE_S3_HK if market == "HK" else SOURCE_S3
+    effective_max = min(max_positions, S3_MAX_POSITIONS)
     day = trade_date or today_iso()
     # T4 (2026-08-11): shared capital pool — the week's R5c weights scale the
     # sleeve; a 0-weight market opens no NEW positions (existing holdings keep
@@ -1013,7 +1026,7 @@ def run_intake_s3(
         logger.warning("paper_s3 pyramiding failed: %s", exc)
 
     try:
-        candidates = build_s3_candidates(trade_date=day, max_positions=max_positions, market=market)
+        candidates = build_s3_candidates(trade_date=day, max_positions=effective_max, market=market)
     except Exception as exc:  # noqa: BLE001
         summary["error"] = f"build_s3_candidates failed: {exc}"
         logger.warning("paper_s3 build failed: %s", exc)
@@ -1089,7 +1102,7 @@ def run_intake_s3(
         )
         return summary
     open_symbols = _s3_main_leg_symbols(current_holds)
-    open_slots = max(0, max_positions - len(open_symbols))
+    open_slots = max(0, effective_max - len(open_symbols))
     open_exposure = _s3_open_exposure(current_holds)
 
     # OPT-148: HK T+2 settled-cash ledger — only settled cash opens new

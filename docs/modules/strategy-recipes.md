@@ -47,7 +47,7 @@
 - **出场优先级**：`stop_hit > target_hit > score_floor > pool_exit > max_hold`，trail 用收盘峰值回撤（`paper_trading.py:641-699`）。
 - **现金约束**：总名义 ≤100%。
 - **外闸**：panic / drawdown circuit / neutral_block / national_team_gate。
-  - `light_red_block` **不在冻结 `S3_CONFIG` 中**；2026-12-18 已移除 live-only 红灯 overlay（`S3_LIGHT_RED_BLOCK` 由 `S3_CONFIG.get("light_red_block", False)` 派生）。若要采用 OPT-094 红灯闸，必须显式加入 `S3_CONFIG` 并重新冻结 baseline，不能再次作为 live-only overlay。
+  - `light_red_block` **尚未写入冻结 `S3_CONFIG`**；实盘按 OPT-094 与用户决定保留红灯日禁开防守规则（`S3_LIGHT_RED_BLOCK = True`，不再由 `S3_CONFIG` 派生），待后续单独走预注册重冻基线把 `"light_red_block": True` 正式写入 `S3_CONFIG` 对齐回测。
   ⚠️ `service/execution_gate.py`（ATTACK/WEAK_ATTACK/HOLD_ONLY/DEFEND）**不是** S-3 下单闸（仅 dashboard 展示，`dashboard.py:122`）。
 
 ### 0.2 卫星引擎（星港/双子星/星舰的进攻腿）
