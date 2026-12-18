@@ -13,9 +13,9 @@ Entry rules (S-3, identical to BacktestConfig S-3):
   - regime != Weak (Strong full size / Diverging full size, scale 1.0)
   - sector flow not all-negative AND industry on the mainline whitelist
   - RS percentile >= 0.5 (whole market, 20d)
-  - not in panic cooldown (panic day + 3 trade days)
+  - not in panic cooldown (panic day + 2 trade days)
   - not already held (live registry) and no open paper row
-  - sorted by score desc, capped at max_positions, 5% sleeve each
+  - sorted by score desc, capped at max_positions, 10% sleeve each
 """
 
 from __future__ import annotations
@@ -51,30 +51,30 @@ from data_sync_service.service.paper_cost_model import (
     round_trip_cost_pct_at,
 )
 from data_sync_service.service.paper_trading import _holding_days_for, _resolve_ts_code
+from data_sync_service.service.strategy_config import HK_S3_CONFIG, S3_CONFIG
 from data_sync_service.service.trendok import _lookup_stock_basic
 
 logger = logging.getLogger(__name__)
 
-S3_SCORE_THRESHOLD = 65.0
-S3_RS_MIN = 0.5
-# HK RS floor matches the HK backtest baseline (HK_S3_CONFIG.rs_rank_min=0.6,
-# strategy-params.md §HK) — the shared 0.5 is the CN S-3 floor (2026-08-11).
-S3_RS_MIN_HK = 0.6
-S3_MAX_POSITIONS = 10
+S3_SCORE_THRESHOLD = float(S3_CONFIG["score_threshold"])
+S3_RS_MIN = float(S3_CONFIG["rs_rank_min"])
+S3_RS_MIN_HK = float(HK_S3_CONFIG["rs_rank_min"])
+S3_MAX_POSITIONS = int(S3_CONFIG["max_positions"])
 # 2026-08-12 (long-window defence): drawdown circuit breaker — live mirror
 # of backtest drawdown_circuit_pct=-25 (30d realized window).
 # Realized net pnl over trailing 30 days <= -25% → block new S-3 entries
 # (2022/2023 showed the entry edge turns negative in losing streaks).
 # 2026-08-12: CN line only. 2026-09-09 (TIP-016 B): HK line added
 # (per-line books; walk-forward PASS).
-# 2026-08-12 (OPT-094): red-light block — walk-forward verified (OOS2 win
-# 48→51%, valid win 61→79% & total +10.7pt, no window worse). CN line only;
-# HK index lights show no separation (OPT-093) so HK stays unblocked.
-S3_LIGHT_RED_BLOCK = True
-S3_CIRCUIT_PCT = -25.0
+# 2026-08-12 (OPT-094) made the CN red-light block live-only. The frozen
+# S3_CONFIG does not include it, so a default-on live overlay would make paper
+# differ from the validated baseline. Enable it only by adding
+# "light_red_block": True to S3_CONFIG and re-freezing the baseline.
+S3_LIGHT_RED_BLOCK = bool(S3_CONFIG.get("light_red_block", False))
+S3_CIRCUIT_PCT = float(S3_CONFIG["drawdown_circuit_pct"])
 S3_CIRCUIT_WINDOW_DAYS = 30
 S3_CIRCUIT_MIN_TRADES = 3
-S3_POSITION_PCT = 0.10  # per-sleeve size — SAME as the backtest (10%×10=100%)
+S3_POSITION_PCT = float(S3_CONFIG["position_pct"])
 # 2026-08-11: paper was 5% (conservative); user decision: paper must mirror
 # the backtest exactly, so paper book results are directly comparable to the
 # backtest numbers. position_pct is a pure leverage knob (sharpe-invariant,
@@ -88,8 +88,11 @@ S3_POSITION_PCT = 0.10  # per-sleeve size — SAME as the backtest (10%×10=100%
 #   - walk-forward: exclude_boards=300 → OOS2 +124.3 vs 106.9 (+17.4pt, DD
 #     21.0→18.7), train +151.1 vs 147.5 (+3.6pt), valid +77.2 flat (DD 5.8→5.0).
 #     Excluding STAR as well destroys valid (43.8, -30.1pt) — rejected.
-# Empty tuple = no board filter.
-S3_EXCLUDE_BOARDS: tuple[str, ...] = ("300",)
+# Empty tuple = no board filter. The config stores a comma-separated string
+# because BacktestConfig parses that form; derive the live tuple from it.
+S3_EXCLUDE_BOARDS: tuple[str, ...] = tuple(
+    code.strip() for code in str(S3_CONFIG["exclude_boards"]).split(",") if code.strip()
+)
 
 # RS-rotation swap params (validated on backtest double windows 2026-08-09):
 # a held S-3 trade whose RS falls into the weakest 30% after >= 10 days is
@@ -115,9 +118,9 @@ SWAP_ENABLED = False
 # a high-win-rate pool, so confirming EARLIER captures more of the move.
 # 2.5% chosen as the explainable floor ("held above cost for ~2 sessions")
 # instead of 1% (noise-level, +3pt only) or 0 (no business meaning).
-PYRAMID_TRIGGER_PCT = 2.5
-PYRAMID_ADD_SCALE = 0.5
-PYRAMID_MAX_ADDS = 1
+PYRAMID_TRIGGER_PCT = float(S3_CONFIG["pyramid_trigger_pct"])
+PYRAMID_ADD_SCALE = float(S3_CONFIG["pyramid_add_scale"])
+PYRAMID_MAX_ADDS = int(S3_CONFIG["pyramid_max_adds"])
 PYRAMID_ENABLED = True
 
 SENTIMENT_BLOCK_MODES = ("no_new_positions", "extreme_caution")
@@ -125,7 +128,7 @@ SENTIMENT_BLOCK_MODES = ("no_new_positions", "extreme_caution")
 # E2 (2026-08-14): panic cooldown 3→2 — mirrors the backtest S3_CONFIG
 # (panic_cooldown_days=2). 情绪历史回填后弱市年 3 天冷却锁死交易;
 # 长窗 +34.7pt / DD 45.1→33.0 (三窗+蒙特卡洛验证)。
-PANIC_COOLDOWN_DAYS = 2
+PANIC_COOLDOWN_DAYS = int(S3_CONFIG["panic_cooldown_days"])
 
 # TIP-014 (2026-08-14): implicit-weak breadth ratio (up/down < 0.5 blocks
 # new CN entries). Mirrors execution_gate.WEAK_RATIO_MAX + env_label.
@@ -136,15 +139,26 @@ WEAK_RATIO_MAX = 0.5
 # (RS>=ENTRY_STYLE_RS_MIN, NOT in pullback); fan → dip (RS>=rs_min AND in
 # pullback <= -ENTRY_STYLE_DIP_MIN); weak/neutral → blocked (handled by
 # the sentiment block above); unknown → no style filter.
-ENTRY_STYLE_RS_MIN = 0.7
-ENTRY_STYLE_DIP_MIN = 3.0
+ENTRY_STYLE_RS_MIN = float(S3_CONFIG["entry_style_rs_min"])
+ENTRY_STYLE_DIP_MIN = float(S3_CONFIG["entry_style_dip_min"])
+
 
 # D3 (2026-08-15): environment-aware position sizing — live mirror of the S-3
 # backtest config (env_position_scale="uptrend:1.25,fan:0.75", v4). A new CN
 # entry on an uptrend day gets a 1.25x sleeve (主升日质量最高放大下注), a fan
 # day 0.75x (电风扇减仓控尾). weak/neutral days never reach here (blocked
 # upstream). Same values as scripts/run_walk_forward.py S3_CONFIG.
-ENV_POSITION_SCALE = {"uptrend": 1.25, "fan": 0.75}
+def _parse_env_position_scale(raw: object) -> dict[str, float]:
+    """Parse the canonical ``uptrend:1.25,fan:0.75`` config string."""
+    out: dict[str, float] = {}
+    for part in str(raw).split(","):
+        label, sep, value = part.partition(":")
+        if sep and label.strip():
+            out[label.strip()] = float(value)
+    return out
+
+
+ENV_POSITION_SCALE = _parse_env_position_scale(S3_CONFIG["env_position_scale"])
 
 
 def _env_position_scale_for(sentiment_items: list[dict[str, Any]]) -> float:

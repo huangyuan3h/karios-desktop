@@ -36,141 +36,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dataclasses import fields  # noqa: E402
 
 from data_sync_service.service.backtest_engine import BacktestConfig, simulate  # noqa: E402
-
-# S-3 定案（docs/modules/strategy-params.md §1 真值表 · 2026-08-09 双窗验证）
-S3_CONFIG: dict[str, float | int | str] = {
-    "score_threshold": 65.0,
-    "max_hold_days": 60,
-    "stop_loss_pct": -5.0,
-    "target_pnl_pct": 100.0,
-    "score_floor": 0.0,
-    "market": "CN",
-    "gates": "full",
-    "entry_mode": "next_open",
-    "trailing_stop_pct": -8.0,
-    "position_pct": 0.10,
-    "max_positions": 10,
-    "rs_rank_min": 0.5,
-    "diverging_scale": 1.0,
-    "drawdown_circuit_pct": -25.0,
-    # E5 (2026-08-22 audit, fixed 2026-09-10): the paper_cost_model already
-    # includes 10bps/side slippage in the 30bps CN round-trip (and 15bps/side
-    # for HK's 90bps). The engine's slippage_pct added ANOTHER 5bps/side →
-    # ~40bps RT vs live's 30bps (double-count, backtest mis-aligned with the
-    # live book). Set 0 so the cost model is the single source of truth.
-    "slippage_pct": 0.0,
-    "pyramid_trigger_pct": 2.5,
-    "pyramid_add_scale": 0.5,
-    "pyramid_max_adds": 1,
-    "exclude_boards": "300",
-    # OPT-105 (2026-08-13 固化): regime-adaptive stops — Strong sessions use
-    # the entry-locked ATR% x 2.0 line (let winners run), Diverging/Weak fall
-    # back to the fixed -5/-8. Three-window verified (OOS2 +123.3 / train
-    # +73.8 / valid +89.1, all within tolerance of the fixed baseline).
-    "atr_stop_mult": 2.0,
-    "atr_stop_strong_only": True,
-    # TIP-014 (2026-08-14 固化): block new entries on TRUE neutral days and
-    # implicit-weak days (breadth ratio < 0.5 with only normal/caution
-    # risk_mode). Valid window: +10.7pt (89.1→99.8), dd 12.1→2.7, win rate
-    # 60.8→78.2; OOS2/train unchanged (no sentiment data there → UNKNOWN).
-    "neutral_block": True,
-    # TIP-014 (2026-08-14 固化): environment-aware entry style — uptrend days
-    # buy momentum (RS>=0.7), fan days buy pullbacks (5d ret <= -3%),
-    # weak/neutral blocked, unknown days unfiltered. Valid: +4.7pt
-    # (99.8→104.4), dd 1.4%, win rate 81.8%; fan-day avg +12.8→+17.4%.
-    # OOS2/train unchanged (no env labels there → UNKNOWN → no filter).
-    "entry_style": "auto",
-    "entry_style_rs_min": 0.7,
-    "entry_style_dip_min": 3.0,
-    # D2 (2026-08-14 固化): environment-aware max-hold — positions entered
-    # on an UPTREND day force-close after 45 days (主升日买入吃主升段就跑).
-    # Global hold45 was rejected (OOS2 -13.5) but env-aware passes everything:
-    # valid +11.4pt (104.4→115.8), long +11.4pt (279.8→291.2), OOS2/train
-    # unchanged (no env labels → no shorten). hold30 -32.3 / hold50 +0.3
-    # / hold55 持平 → 45 is the peak.
-    "max_hold_env_shorten": 45,
-    # D3 (2026-08-15 固化): environment-aware position sizing — new entries
-    # are scaled by their ENTRY day's env label. v4 passed the three-window
-    # bar: uptrend 1.25x (主升日入场质量最高, 放大下注) / fan 0.75x (电风扇
-    # 减仓控尾) — OOS2 +24.6 / train +19.5 / valid +26.4 (vs base), long
-    # 270.1→333.9 (+64pt), 三窗夏普两升一平. v1 (1.2/0.8) also passed but
-    # weaker; v3 (fan-only) failed valid.
-    "env_position_scale": "uptrend:1.25,fan:0.75",
-    # E2 流动性 2026-08-22: min_avg_amount 0→0.7亿 (60日均额，P17)，三窗重跑验证
-    "min_avg_amount": 0.7,
-    # E2 (2026-08-14 数据回填后修正): panic_cooldown 3 → 2. 回填情绪历史
-    # (2024-08 起) 后 panic 冷却在弱市年频繁触发, 3 天把 OOS2 锁死
-    # (288964 次拦截 → 199 笔)。三窗+长窗同口径对比 (新基线=有情绪数据):
-    #   panic=2: OOS2 92.6(+8.2) · train 103.1(+22) · valid 115.8(持平)
-    #            · long 270.1(+34.7)
-    #   panic=3: OOS2 84.4 · train 81.1 · valid 115.8 · long 235.4
-    "panic_cooldown_days": 2,
-    # TIP-017 B (2026-09-10 固化): national-team gate — CN line pauses new
-    # entries while 沪深300 < MA200 AND the 4-ETF broad-share 20-session delta
-    # ≤ 0. Pre-registered protocol PASS: three audit windows +0.0 (modern
-    # dormant), long +20.0pt (2021-08~2023-04 share-drought episodes). A
-    # long-window-only "sleeping insurance" gate; state from index_daily +
-    # cn_etf_share (daily risk_state_sync).
-    "national_team_gate": True,
-}
-
-WINDOWS: dict[str, tuple[str, str]] = {
-    "OOS2": ("2024-08-01", "2025-08-01"),
-    "train": ("2025-08-01", "2026-02-01"),
-    "valid": ("2026-03-01", "2026-08-07"),
-    # 2026-08-12: full-cycle window (2021 top → 2022 bear → 2023 weak →
-    # 2024-25 structural bull) — cross-cycle robustness check, NOT part of
-    # the fixed three-window audit. Baseline file has no "long" entry, so
-    # the table shows no delta column for it.
-    "long": ("2021-08-01", "2026-08-07"),
-    # 2026-08-22 V1: hold-out 2026-08-08+ 只读不调参，n≥100 前不改参，>5pt 判定排除 holdout
-    "holdout": ("2026-08-08", "2027-02-08"),
-}
+from data_sync_service.service.strategy_config import (  # noqa: E402
+    HK_S3_CONFIG,
+    S3_CONFIG,
+    WINDOWS,
+)
 
 REPORT_DIR = Path(__file__).resolve().parents[1] / "data" / "backtest_reports"
 # 2026-08-10: per-market baselines — CN and HK are independent strategy lines.
 BASELINE_FILE = REPORT_DIR / "walk_forward_baseline.json"
 HK_BASELINE_FILE = REPORT_DIR / "walk_forward_hk_baseline.json"
-
-# HK parallel line (2026-08-10 定案 · strategy-params.md §HK) — gates=regime
-# (no sector fund-flow for HK), wider trailing (-12) for HK volatility,
-# stricter RS (top 40%), no exclude_boards (HK has no 创业板 equivalent).
-HK_S3_CONFIG: dict[str, float | int | str] = {
-    "score_threshold": 65.0,
-    "max_hold_days": 60,
-    "stop_loss_pct": -5.0,
-    "target_pnl_pct": 100.0,
-    "score_floor": 0.0,
-    "market": "HK",
-    "gates": "regime",
-    "entry_mode": "next_open",
-    "trailing_stop_pct": -12.0,
-    "position_pct": 0.10,
-    # 2026-08-29: align with cash≤1.0 + paper S3_MAX_POSITIONS=10 (was 20)
-    "max_positions": 10,
-    # 2026-09-09 (TIP-016 B, walk-forward PASS): HK drawdown circuit breaker,
-    # mirroring CN -25 (OOS2 +11.6 / train +1.8 / valid -1.2 on the settle=2
-    # baseline; long +87.9 reference). Live mirror: paper_s3._circuit_blocked.
-    "drawdown_circuit_pct": -25.0,
-    "rs_rank_min": 0.6,
-    "diverging_scale": 1.0,
-    # E5 (2026-09-10): cost model already holds HK 15bps/side slippage
-    # (90bps RT) — drop the engine double-count (was 0.05).
-    "slippage_pct": 0.0,
-    "pyramid_trigger_pct": 2.5,
-    "pyramid_add_scale": 0.5,
-    "pyramid_max_adds": 1,
-    "exclude_boards": "",
-    # HK amount coverage uneven — leave liquidity gate off (CN uses 0.7)
-    "min_avg_amount": 0.0,
-    "panic_cooldown_days": 2,
-    # 2026-09-09: HK T+2 settlement realism (user-approved 口径真实化) — sale
-    # proceeds usable ON T+2; live paper already enforces this (OPT-148,
-    # paper_s3._hk_settled_cash). Walk-forward vs old baseline: OOS2 -21.4pt
-    # (weak-market window), train -1.4pt, valid +5.9pt. CN stays 0 (A-share
-    # same-day proceeds reuse is real).
-    "settle_lock_sessions": 2,
-}
 
 
 def _overrides(args: argparse.Namespace) -> dict[str, float | int | str | dict]:
@@ -281,6 +156,14 @@ def main() -> int:
     ap.add_argument("--save-baseline", action="store_true", help="Persist this run as the S-3 baseline")
     ap.add_argument("--json", help="Write the full report to this file (default walk_forward_latest.json)")
     args = ap.parse_args()
+
+    if args.save_baseline and args.param:
+        print(
+            "ERROR: --save-baseline refuses --param overrides; freeze the canonical "
+            "S3_CONFIG only.",
+            file=sys.stderr,
+        )
+        return 2
 
     overrides = _overrides(args)
     base_config = HK_S3_CONFIG if args.market == "HK" else S3_CONFIG

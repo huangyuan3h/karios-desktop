@@ -30,6 +30,7 @@ from data_sync_service.service.backtest_engine import (
     simulate,
     with_benchmark_excess,
 )
+from data_sync_service.service.strategy_config import HK_S3_CONFIG, S3_CONFIG
 
 router = APIRouter(prefix="/api/backtest", tags=["backtest"])
 
@@ -1772,13 +1773,8 @@ def _get_or_build_timeline(
         _remember_timeline(cache_key, result, engine_ctx)
         return result, engine_ctx
 
-    import sys
-
     from data_sync_service.service.backtest_engine import BacktestConfig, BacktestData, simulate
     from data_sync_service.service.pick_strong_track import build_mom_compare_timeline
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
-    from run_walk_forward import S3_CONFIG  # noqa: E402  # pyright: ignore[reportMissingImports]
 
     cfg = BacktestConfig(start_date=start, end_date=end, **S3_CONFIG)
     try:
@@ -1786,10 +1782,6 @@ def _get_or_build_timeline(
         run = simulate(cfg, data)
         if strategy != "harbor":
             try:
-                from run_walk_forward import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-                    HK_S3_CONFIG,
-                )
-
                 cfg_hk = BacktestConfig(start_date=start, end_date=end, **HK_S3_CONFIG)  # type: ignore[arg-type]
                 data_hk = BacktestData(cfg_hk)
                 run_hk = simulate(cfg_hk, data_hk)

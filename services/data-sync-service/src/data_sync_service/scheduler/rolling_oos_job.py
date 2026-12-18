@@ -25,6 +25,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from data_sync_service.db.sync_job_record import insert_record
 from data_sync_service.service.backtest_engine import BacktestConfig, simulate
+from data_sync_service.service.strategy_config import HK_S3_CONFIG, S3_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -34,65 +35,6 @@ TIMEZONE = "Asia/Shanghai"
 
 ROLLING_DAYS = 90
 REPORT_FILE = Path("data/backtest_reports/rolling_oos_latest.json")
-
-# Same frozen configs as scripts/run_walk_forward.py (S-3 audit standard).
-S3_CONFIG: dict[str, float | int | str] = {
-    "score_threshold": 65.0,
-    "max_hold_days": 60,
-    "stop_loss_pct": -5.0,
-    "target_pnl_pct": 100.0,
-    "score_floor": 0.0,
-    "market": "CN",
-    "gates": "full",
-    "trailing_stop_pct": -8.0,
-    "position_pct": 0.10,
-    "max_positions": 10,
-    "rs_rank_min": 0.5,
-    "diverging_scale": 1.0,
-    "drawdown_circuit_pct": -25.0,
-    # E5 (2026-09-10): cost model already holds slippage; drop the engine
-    # double-count (mirrors scripts/run_walk_forward.py S3_CONFIG).
-    "slippage_pct": 0.0,
-    "pyramid_trigger_pct": 2.5,
-    "pyramid_add_scale": 0.5,
-    "pyramid_max_adds": 1,
-    "exclude_boards": "300",
-    # OPT-105 (2026-08-13): Strong-regime ATR stops — must mirror
-    # scripts/run_walk_forward.py S3_CONFIG (was missing here, causing the
-    # rolling-OOS monitor to diverge from the official baseline).
-    "atr_stop_mult": 2.0,
-    "atr_stop_strong_only": True,
-    # TIP-014 (2026-08-14): weak/neutral-day entry block + env-aware entry
-    # style — mirrors scripts/run_walk_forward.py S3_CONFIG (S-3 audit standard).
-    "neutral_block": True,
-    "entry_style": "auto",
-    "entry_style_rs_min": 0.7,
-    "entry_style_dip_min": 3.0,
-    "max_hold_env_shorten": 45,
-    # D3 (2026-08-15): env-aware position sizing — uptrend 1.25x / fan 0.75x
-    # (v4, 同 S3_CONFIG; 三窗全升, 长窗 +64pt)。
-    "env_position_scale": "uptrend:1.25,fan:0.75",
-    # E2 (2026-08-14): panic_cooldown 3→2 — 情绪历史回填后弱市年冷却过严
-    # 锁死交易; 三窗+长窗验证 2 天最优 (OOS2 +8.2 / train +22 / long +34.7)。
-    "panic_cooldown_days": 2,
-    # TIP-017 B (2026-09-10 固化): national-team gate — CN only (三窗 +0 /
-    # long +20.0pt)。同 scripts/run_walk_forward.py S3_CONFIG。
-    "national_team_gate": True,
-}
-
-HK_S3_CONFIG: dict[str, float | int | str] = {
-    **S3_CONFIG,
-    "market": "HK",
-    "national_team_gate": False,  # TIP-017 B is CN-only (engine also gates on market)
-    "gates": "regime",
-    "trailing_stop_pct": -12.0,
-    "rs_rank_min": 0.6,
-    "exclude_boards": "",
-    # 2026-09-09 (TIP-016 B): HK drawdown circuit -25 (was 0.0 CN-only).
-    "drawdown_circuit_pct": -25.0,
-    # 2026-09-09: HK T+2 settlement (same as scripts/run_walk_forward.py).
-    "settle_lock_sessions": 2,
-}
 
 
 def build_trigger() -> CronTrigger:

@@ -91,12 +91,18 @@ def test_build_s3_candidates_blocks_weak_regime() -> None:
         assert paper_s3.build_s3_candidates(trade_date="2026-08-07") == []
 
 
-def test_build_s3_candidates_blocks_cn_red_light_day() -> None:
-    """OPT-094: CN red-light days return no candidates (no recommendations);
-    HK stays unaffected (index lights show no separation there)."""
+def test_build_s3_candidates_red_light_requires_explicit_frozen_config(monkeypatch) -> None:
+    """The frozen S3_CONFIG has no light_red_block, so live must not add one.
+
+    The OPT-094 branch remains available, but enabling it requires putting
+    ``light_red_block: True`` into the canonical config and re-freezing.
+    """
+    assert paper_s3.S3_LIGHT_RED_BLOCK is False
     with _patch_day_gates():
         paper_s3._load_today_scores.return_value = {CN_A: 90.0}
         with patch("data_sync_service.service.paper_s3._index_light_red", return_value=True):
+            assert paper_s3.build_s3_candidates(trade_date="2026-08-07", market="CN") != []
+            monkeypatch.setattr(paper_s3, "S3_LIGHT_RED_BLOCK", True)
             assert paper_s3.build_s3_candidates(trade_date="2026-08-07", market="CN") == []
         # HK ignores the CN red-light check entirely.
         paper_s3._load_today_scores.return_value = {"HK:00622": 90.0}
