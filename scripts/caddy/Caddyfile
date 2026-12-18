@@ -22,7 +22,7 @@ http://:8443 {
 
 	@ui path / /_next/* /manifest.webmanifest /sw.js /favicon.ico /icon-192.png /icon-512.png /apple-touch-icon.png /file.svg /globe.svg /next.svg /vercel.svg /window.svg
 	handle @ui {
-		reverse_proxy localhost:3000
+		reverse_proxy 127.0.0.1:3000
 	}
 
 	@ai path /ai/*

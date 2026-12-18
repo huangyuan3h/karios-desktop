@@ -64,7 +64,24 @@ pnpm dev
 ```
 
 > `pnpm dev` 是**开发模式**：它会清掉占用 3000/3001/4310/4330 的进程（包括常驻 uvicorn），
-> 再以 `--reload` / dev 模式启动。**日常使用不要跑它**；生产运行方式见 docs 中的运维说明。
+> 再以 `--reload` / dev 模式启动。**日常使用不要跑它**；常驻运行见下方。
+
+### 本机常驻运行（macOS launchd）
+
+日常使用走常驻服务，不要用 `pnpm dev`：
+
+| 服务 | 监听 | 说明 |
+|------|------|------|
+| `com.karios.uvicorn` | `127.0.0.1:4330` | FastAPI + scheduler，无 `--reload` |
+| `com.karios.ui` | `127.0.0.1:3000` | `apps/desktop-ui/out` 静态构建，`serve` |
+| `com.karios.ai` | `127.0.0.1:4310` | `apps/ai-service/dist/index.js` |
+| `com.karios.caddy` | `127.0.0.1:8443`（Web）/ `8444`（Agent） | 见 [`scripts/caddy/Caddyfile`](./scripts/caddy/Caddyfile) |
+| `com.cloudflare.cloudflared` | — | 只把公网入口转到本机 Caddy |
+
+- 改代码后要重新 `pnpm -C apps/desktop-ui build` / `pnpm -C apps/ai-service build` 并重启对应 launchd 服务；
+  `com.karios.caddy` 需要重新加载 `~/.karios/Caddyfile`（启动参数在 launchd plist 中）。
+- Agent 使用 `https://agent.it-t.xyz` + `Authorization: Bearer <KARIOS_AGENT_READ_KEY>`（key 在
+  `~/.karios/agent-read-key`，0600）。网页仍走 `https://karios.it-t.xyz` + `X-Karios-Key`。
 
 常用检查：
 
@@ -77,7 +94,8 @@ cd services/data-sync-service && uv run pytest -q
 
 ## 安全与数据
 
-- 数据默认落在本机 Postgres；Web 与 Agent 访问通过网关 / API 边界，不应直接暴露数据库端口。
+- 数据默认落在本机 Postgres；Postgres / RSSHub / API / AI / UI 只绑定 `127.0.0.1`，公网只通过
+  cloudflared → Caddy；Web 与 Agent 是两套 key（见上）。
 - 真实账户人工执行；系统不接自动券商下单。
 - 密钥只放在本地 `.env` / launchd 环境中，不要写进仓库或文档。
 
