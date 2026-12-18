@@ -1,6 +1,12 @@
 # Karios · 文档索引
 
 > **设计目标**：把"做什么 / 为什么"集中到 [`todo.md`](./todo.md)。本索引只做导航，不再复制内容。
+>
+> **当前状态（2026-12-18 对齐）**：默认 / 订单簿 = **母港 M30**（S-3 核心 + 港湾 ETF 停车场 + B3 风险预算）；
+> 港湾 Harbor 是 2026-09-13 起的**日落 Live 档**（维持运行、不再开发）；星舰 B / H2-a25 / 星港 / 2 状态
+> regime 仅研究/展示，不接 Live。代码真值：`settings_routes.py` 的 `DEFAULT_STRATEGY_MODE` /
+> `ORDER_BOOK_MODE`，以及 `service/strategy_config.py` 的 `S3_CONFIG`。2026-10-04 前的“Live = 港湾 /
+> 默认 = 其他档”文字均为历史；Agent 当前状态优先读 `/v1/agent/operator-book` 等 API。
 
 ---
 
@@ -23,10 +29,10 @@
 | Alpha Incubator（V4 双核捕猎） | [`modules/alpha-incubator.md`](./modules/alpha-incubator.md) |
 | 下游 AI Prompt（V7.6） | [`modules/downstream-ai-prompt.md`](./modules/downstream-ai-prompt.md) |
 | S-3 策略参数真值（含红绿灯禁开定案） | [`modules/strategy-params.md`](./modules/strategy-params.md) |
-| **五档策略现行配方（可重建 spec：港湾/母港/星港/双子星/星舰/稳健星舰 H2-a25）** | [`modules/strategy-recipes.md`](./modules/strategy-recipes.md) |
-| **港湾 Harbor（产品策略真值 · S-3 核心 + 闲置现金 ETF 停车场）** | [`modules/pick-strong-track.md`](./modules/pick-strong-track.md) |
+| **现行配方（可重建 spec：母港 M30 + 港湾/星港/双子星/星舰/稳健星舰 H2-a25）** | [`modules/strategy-recipes.md`](./modules/strategy-recipes.md) |
+| **港湾 Harbor（日落 Live 档策略真值 · S-3 核心 + 闲置现金 ETF 停车场；母港 M30 的底座）** | [`modules/pick-strong-track.md`](./modules/pick-strong-track.md) |
 | 回测结论 / 实验记录（2026-08-09 归档 · 现行真值见 strategy-params.md） | [`modules/backtest-strategy.md`](./modules/backtest-strategy.md) → [`archive/modules-legacy/backtest-strategy-legacy.md`](./archive/modules-legacy/backtest-strategy-legacy.md) |
-| **回测实验记录（最终指向港湾 Harbor；H2-a25 为现行研究/展示 canonical）** | [`backtests/README.md`](./backtests/README.md) · [`SUMMARY.md`](./backtests/SUMMARY.md) · 现行 [H2-a25 报告](./backtests/stable/sat-h2-a25-2026-09-24.md) · 调策略先看 [B11 停车场基线](./backtests/stable/etf-parking-baseline-2026-09-13.md)（旧 0pt 对照见 [B12](./backtests/stable/twin-star-parking-refit-2026-09-13.md)） · **新想法先自查** [`first-principles-2026-09-05.md`](./backtests/first-principles-2026-09-05.md) · **2026-11-15 研究** [M30 稳健性](./backtests/stable/m30-robustness-2026-11-15.md) / [策略收敛](./backtests/stable/strategy-convergence-2026-11-15.md) / [2 状态 regime](./backtests/stable/regime-switch-2026-11-15.md) / [paper](./backtests/stable/regime-switch-paper-2026-11-15.md) |
+| **回测实验记录（现行边界：母港 M30；H2-a25 为研究档、K3 风险 REJECT）** | [`backtests/README.md`](./backtests/README.md) · [`SUMMARY.md`](./backtests/SUMMARY.md) · [H2-a25 报告](./backtests/stable/sat-h2-a25-2026-09-24.md) · 调策略先看 [B11 停车场基线](./backtests/stable/etf-parking-baseline-2026-09-13.md)（旧 0pt 对照见 [B12](./backtests/stable/twin-star-parking-refit-2026-09-13.md)） · **新想法先自查** [`first-principles-2026-09-05.md`](./backtests/first-principles-2026-09-05.md) · **2026-11-15 研究** [M30 稳健性](./backtests/stable/m30-robustness-2026-11-15.md) / [策略收敛](./backtests/stable/strategy-convergence-2026-11-15.md) / [2 状态 regime](./backtests/stable/regime-switch-2026-11-15.md) / [paper](./backtests/stable/regime-switch-paper-2026-11-15.md) |
 | **因子库（所有已验证因子 · 无论成败 · 定义/数据/结果/判定）** | [`factor-library/README.md`](./factor-library/README.md) |
 | 交易系统总纲（含 S-3 生命周期） | [`modules/trading-system.md`](./modules/trading-system.md) |
 | 行业资金流（已归档，只读） | [`archive/modules-legacy/industry-flow.md`](./archive/modules-legacy/industry-flow.md) |

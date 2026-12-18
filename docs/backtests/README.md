@@ -1,15 +1,14 @@
 # Karios 回测实验记录（Backtest Experiments）
 
 > **何时看**：任何新回测实验前、复盘策略演进时。**用户要改策略 / 仓位 / 退出时，Agent 先读 [`SUMMARY.md`](./SUMMARY.md) 和本目录实验，再开口。**
-> **现行产品基线**：**港湾（Harbor）= S-3 核心 + 闲置现金 H2 ETF 停车场**（tag `harbor-p1-20260913`，Live 2026-09-13）—— [`stable/etf-parking-baseline-2026-09-13.md`](stable/etf-parking-baseline-2026-09-13.md)；真值 [`pick-strong-track.md`](../modules/pick-strong-track.md)。
-> **现行研究/展示默认（2026-09-24）**：**星舰 B** = 卫星 + `cashShare(T−1)` × 100% {国债+黄金+纳指} 逆波动率；报告 [`starship-b-2026-09-24.md`](stable/starship-b-2026-09-24.md)，不接 Live。`starship_robust`（H2-a25 = 25% H2 套筒 + 75% B3，[b](stable/sat-h2-a25-2026-09-24.md)，K3 风险 REJECT）仍可选。
-> **产品候选**：**母港** = 港湾 × B3 风险预算 50/50（[B15](stable/harbor-riskbudget-2026-09-13.md)，PASS，未进 Live）。
+> **现行默认 / 订单簿（2026-10-04 起）**：**母港 M30** = 港湾 × B3 风险预算（M30 权重）；配方 [`strategy-recipes.md`](../modules/strategy-recipes.md) §2，冻结 S-3 参数 `service/strategy_config.py`。**港湾 Harbor（S-3 核心 + 闲置现金 H2 ETF 停车场，tag `harbor-p1-20260913`，2026-09-13 起）是日落 Live 兼容档**—— [`stable/etf-parking-baseline-2026-09-13.md`](stable/etf-parking-baseline-2026-09-13.md)；策略叙事 [`pick-strong-track.md`](../modules/pick-strong-track.md)。
+> **研究 / 展示档**：**星舰 B**（观测·待复活，[`starship-b-2026-09-24.md`](stable/starship-b-2026-09-24.md)）、**稳健星舰 H2-a25**（K3 风险 REJECT，[`sat-h2-a25-2026-09-24.md`](stable/sat-h2-a25-2026-09-24.md)）、**星港**（0.2）与 **2 状态 regime**；均不接 Live。历史 B15「母港 50/50」只是旧产品候选，不是当前默认。
 > **历史/已作废**：机会双子星 v3.1 clip4 + 择强单轨（OPT-177 前视、B12 口径 bug）—— 见 [三策略审计 2026-09-14](audit-three-strategy-lookahead-2026-09-14.md)；旧 0pt a25 只作历史对照。
 > 本目录记录通往该基线的实验（含拒收）；**新结论必须写清对港湾核心 / 母港的增量**（历史实验对双子星的增量保留）。
 >
 > **改策略流程**：走仓库根 `AGENTS.md` → Strategy / parameter changes（主源，含调参查找）。
 > 本目录只管实验导航 + 验证纪律。
-> **SUMMARY 标题注**：「指向择强单轨」是历史名；现行 = 港湾 Live，稳健星舰 H2-a25 为研究/展示 canonical，母港为候选，双子星/择强为历史。
+> **SUMMARY 标题注**：「指向择强单轨」是历史名；当前默认 / 订单簿 = 母港 M30，港湾 Harbor 为日落 Live 档，双子星/择强为已退役历史。研究/展示档见上。
 >
 > **编码速查**：`P*` → `experiments-planned.md`（信号池 P1-P26）· `D*` → `experiments-d-pool.md`（D1-D8）
 > · `A*/B*/C*` → `experiments-defensive.md`（防守 23 项）· `C1` → `sat-entry-c1` · `H1/H2/H3/H4` → rank/c1-grid/bucketq/rwide

@@ -1,158 +1,41 @@
 # Karios Desktop
 
-家庭投资分析桌面应用（AI 驱动）。
+个人 / 家庭投资**决策工作台**：把策略研究、选股与持仓、回测、执行记账和复盘放在同一个地方。
+
+> **当前状态（2026-12-18 对齐）**
+>
+> - **默认 / 订单簿基线 = 母港 M30**：S-3 股票核心 + 港湾 ETF 停车场 + B3 风险预算。可重建配方见
+>   [`docs/modules/strategy-recipes.md`](./docs/modules/strategy-recipes.md)；冻结的 S-3 参数以
+>   `services/data-sync-service/src/data_sync_service/service/strategy_config.py` 为唯一代码真值。
+> - **港湾 Harbor** 是 2026-09-13 起的**日落 Live 兼容档**（维持运行、不再开发）；M30 沿用其 S-3
+>   核心与 ETF 停车场。
+> - **星舰 B、稳健星舰 H2-a25、星港、2 状态 regime** 只用于研究 / 展示 / 人工对照，不接 Live。
+> - **Live 不是自动交易**：真实下单由人完成；系统只负责信号、paper 账本、人工确认、提醒与回测。
+> - 2026-10-04 之前文档里的“Live = 港湾 / 默认 = 其他档”均视为历史。**Agent 读取当前状态时以
+>   `/v1/agent/operator-book`、`/v1/agent/judgment-brief`、`/v1/agent/decision-contract`、
+>   `/settings/strategy-mode` 的返回为准；文档冲突时以 API / 代码为准。**
 
 ---
 
-## 项目定位
+## 它现在是什么
 
-Karios Desktop 是一款 **AI 驱动** 的个人及家庭投资分析工具。它以桌面应用的形式运行，帮助用户：
+- **面向的账户**：家庭资产中的**卫星仓**（专门用来追求更高收益的那部分资金）。房子、宽基 ETF、
+  现金等核心仓在系统外配置；信号再强也不等于全家 all-in。
+- **每天的使用方式**：人看 Web（Dashboard → Watchlist 的今日操作 → 确认 / 记账 / 复盘）；
+  外部 Agent 通过只读 API 读取当前订单簿、判断包和说明。
+- **已闭合的闭环**：数据同步 → 因子 / 回测 → S-3 / 母港信号 → Watchlist 今日操作 → paper 账本
+  → 人工确认 → 提醒 → 收盘后对账 → 备份。
 
-- 整合家庭投资数据（持仓、现金流、资产、负债）
-- 提供投资洞察（收益分析、资产配置、风险评估）
-- 通过自然语言与 AI 对话，获得透明的投资建议
+主要页面（侧边栏）：
 
-**资金角色**：本系统的选股、TrendOK、红绿灯仓位等交易规则，针对的是家庭资产中的**卫星仓**（用于博取更高收益的一部分资金）。房产、宽基/债券 ETF、现金等**核心仓**在系统外配置；信号再强也不等于全家 all-in。详见 [docs/modules/README.md](./docs/modules/README.md)「投资理念」。
+- **Dashboard / Watchlist**：今日操作、持仓健康、决策上下文、执行时钟；
+- **决策 Agent**：operator book、judgment brief、decision contract；
+- **回测 / 因子库**：冻结基线、四窗验证、因子冷库与 S-Gap 观察；
+- **Journal / Scheduler / Settings**：执行日志、调度状态、策略显示档位。
 
----
-
-## 核心设计理念
-
-### 本地优先
-
-用户数据默认存储在本地，保护隐私。云端同步为可选功能。
-
-### AI 优先交互
-
-自然语言是主要的交互方式，界面作为结构化的「事实视图」呈现。
-
-### 可解释性
-
-AI 的输出会尽可能引用底层的计算结果和数据来源，让用户知道「为什么」。
-
----
-
-## 主要功能模块
-
-### 1. Screener（股票筛选器同步）
-
-**用途**：同步 TradingView 的股票筛选器结果
-
-Screener 模块从 TradingView 网站抓取用户自定义的股票筛选器数据，实现本地数据的同步与历史记录管理。
-
-**核心功能**：
-- 动态抓取 TradingView Screener 的筛选结果
-- 自动提取并保存筛选条件（Filter Pills），保留数据上下文
-- 按 AM/PM 两个时段记录快照，支持回溯分析
-- 抓取的数据可直接作为 AI 对话的上下文引用
-
-**使用场景**：
-- 每日开盘前同步昨天的筛选结果，对比变化
-- 发现新进入筛选列表的股票，及时关注
-- 追踪筛选条件下的股票数量变化趋势
-
----
-
-### 2. Industry Flow（行业资金流）
-
-**用途**：追踪资金在不同行业间的流动方向
-
-**核心功能**：
-- 展示各行业的资金流入/流出情况
-- 识别资金集中流入的热门板块
-- 发现资金撤离的冷门板块
-
-**使用场景**：
-- 判断市场热点轮动方向
-- 辅助行业配置决策
-- 发现潜在的趋势反转信号
-
----
-
-### 3. Watchlist（股票关注列表）
-
-**用途**：管理关注的股票以及买入卖出情况
-
-**核心功能**：
-- 维护个人关注的股票清单
-- 记录买入价格、数量、时间
-- 追踪持仓盈亏情况
-- 设置提醒条件（价格突破、技术指标等）
-
-**使用场景**：
-- 集中管理从 Screener 筛选出的潜力股
-- 记录交易想法，避免遗忘
-- 追踪观察股票的后续表现
-
----
-
-### 4. Market Sentiment（市场情绪分析）
-
-**用途**：计算建议仓位，提供市场红绿灯信号
-
-**核心功能**：
-- 综合多个指标计算市场情绪分数
-- 提供「红绿灯」式的情绪指示（绿=乐观，黄=中性，红=谨慎）
-- 根据情绪分数给出建议仓位比例
-
-**使用场景**：
-- 决定当前应该激进还是保守
-- 在市场极端情绪时逆向思考
-- 系统性地管理仓位风险
-
----
-
-### 5. News Brief（新闻摘要）
-
-**用途**：总结最近的财经新闻
-
-**核心功能**：
-- 自动抓取并整理财经新闻
-- AI 生成新闻要点摘要
-- 识别可能影响持仓的重要事件
-
-**使用场景**：
-- 快速了解市场重大事件
-- 发现持仓股票的相关新闻
-- 作为交易决策的辅助信息
-
----
-
-## 模块间的协作关系
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        Karios 模块协作                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Screener ──────► Watchlist ──────► 建仓/交易决策              │
-│       │                │                                         │
-│       │                │                                         │
-│       ▼                ▼                                         │
-│   Industry Flow    Market Sentiment                              │
-│   (行业资金流)      (市场情绪)                                    │
-│       │                │                                         │
-│       │                │                                         │
-│       └───────► 仓位管理 ◄───────┘                               │
-│                    │                                             │
-│                    ▼                                             │
-│               News Brief                                         │
-│              (新闻摘要)                                           │
-│                    │                                             │
-│                    ▼                                             │
-│               AI 分析报告                                         │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**协作示例**：
-
-1. **Screener** 发现一批符合条件的股票
-2. 筛选结果导入 **Watchlist** 进行追踪
-3. 参考 **Industry Flow** 判断股票所在行业的资金流向
-4. 结合 **Market Sentiment** 决定当前仓位比例
-5. 关注 **News Brief** 中的重要新闻事件
-6. 通过 AI 对话综合分析，做出交易决策
+> 旧 `Screener / Industry Flow / Market Sentiment / News Brief` 的模块文档已迁到
+> [`docs/archive/modules-legacy/`](./docs/archive/modules-legacy/)；其中部分旧页面仍可能保留，
+> 但不再代表当前主流程。Tauri 桌面壳已退役（OPT-060），当前形态是浏览器 / PWA。
 
 ---
 
@@ -160,43 +43,49 @@ Screener 模块从 TradingView 网站抓取用户自定义的股票筛选器数�
 
 | 目录 | 说明 |
 |------|------|
-| `apps/desktop-ui` | 前端界面（Next.js；运行形态：dev / Docker compose）|
-| `apps/ai-service` | AI 服务（Node/TypeScript，使用 Vercel AI SDK）|
-| `services/data-sync-service` | 数据服务（Python，负责数据采集与分析）|
-| `packages/shared` | 共享的类型定义和 Schema |
-| `docs` | 架构文档和需求说明 |
-
----
+| `apps/desktop-ui` | Next.js UI（页面 + PWA；运行形态：dev / 静态构建 / Docker） |
+| `apps/ai-service` | Node / Hono + Vercel AI SDK，聊天、决策与报告辅助 |
+| `services/data-sync-service` | Python FastAPI + APScheduler + Postgres：数据同步、回测、paper、调度 |
+| `packages/shared` | 跨层 Zod schema 与 TypeScript 类型 |
+| `docs` | 路线图、业务模块真值、回测实验、设计与归档 |
 
 ## 开发环境
 
-### 前置要求
-
-- Node.js（推荐 LTS 版本）
-- pnpm
-- Python 3.13+
-- uv（Python 包管理器）
-
-### 启动开发环境
-
-```bash
-pnpm dev
-```
-
-此命令会自动终止占用 3000/3001/4310/4330 端口的进程，然后启动所有服务。
-
-### 安装所有依赖
+前置：Node.js 22+、pnpm 9、Python 3.13+、uv、Postgres 16。根目录需要 `.env`
+（`DATABASE_URL`、数据源 key 等；不要提交）。
 
 ```bash
 pnpm install:all
+cp .env.example .env                      # 填入本地配置
+cd services/data-sync-service
+PYTHONPATH=src uv run alembic upgrade head
+cd ../..
+pnpm dev
 ```
 
----
+> `pnpm dev` 是**开发模式**：它会清掉占用 3000/3001/4310/4330 的进程（包括常驻 uvicorn），
+> 再以 `--reload` / dev 模式启动。**日常使用不要跑它**；生产运行方式见 docs 中的运维说明。
+
+常用检查：
+
+```bash
+pnpm lint
+pnpm typecheck
+pnpm test
+cd services/data-sync-service && uv run pytest -q
+```
+
+## 安全与数据
+
+- 数据默认落在本机 Postgres；Web 与 Agent 访问通过网关 / API 边界，不应直接暴露数据库端口。
+- 真实账户人工执行；系统不接自动券商下单。
+- 密钥只放在本地 `.env` / launchd 环境中，不要写进仓库或文档。
 
 ## 更多文档
 
-- **[AGENTS.md](./AGENTS.md)** — AI Agent / 维护者必读（Alembic、schema 变更、OPT 任务约定）
-- **[docs/README.md](./docs/README.md)** — docs 目录总索引；入口首看 [`docs/todo.md`](./docs/todo.md)
-- [docs/modules/README.md](./docs/modules/README.md) — 业务模块与 V6.x 红线规则
-- [docs/optimization-checklist.md](./docs/optimization-checklist.md) — 架构优化与 Agent 任务清单
-- [services/data-sync-service/README.md](./services/data-sync-service/README.md) — 后端 API、调度、数据库迁移
+- [AGENTS.md](./AGENTS.md) — 维护者 / Agent 必读：命名、Alembic、策略变更与验证纪律
+- [docs/README.md](./docs/README.md) — 文档总索引；当前路线看 [`docs/todo.md`](./docs/todo.md)
+- [docs/modules/strategy-recipes.md](./docs/modules/strategy-recipes.md) — 五档配方与现行口径
+- [docs/backtests/README.md](./docs/backtests/README.md) — 回测实验索引与验证纪律
+- [docs/optimization-checklist.md](./docs/optimization-checklist.md) — 工程执行清单
+- [services/data-sync-service/README.md](./services/data-sync-service/README.md) — 后端 API / DB / 调度

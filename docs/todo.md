@@ -1,43 +1,40 @@
-# Karios · 路线图（todo · 2026-08-27 精简版）
+# Karios · 路线图（todo · 2026-12-18 现状对齐）
 
-> 唯一入口，只留活的 P0。完成即标 `[done]` 并迁 `archive/`。历史全量见 `archive/2026-08-27-todo-full-snapshot.md`。
+> 当前状态与优先级唯一入口；历史路线保留在下方与 `archive/` 供追溯。完成项标 `[done]` 并迁 `archive/`。
 > 对应：怎么做→`optimization-checklist.md` / 怎么投→`trading-improvement-checklist.md`。
 
-## 0. 优先级（不可漂移）
+## 0. 优先级（当前）
 
-| 1 收益 | 港湾 Harbor（S-3 核心 + 闲置现金 ETF 停车场）+ 回测可分析 |
-| 2 API/AI | 外部打通 |
-| 3 工程部署 | 稳定性 |
-| 4 数据源 | 质量与覆盖 |
+| 1 收益 | **母港 M30** 基线（S-3 核心 + 港湾 ETF 停车场 + B3 风险预算）+ 回测可分析 |
+| 2 API/AI | 人看 Web / Agent 读结构化状态（operator-book / judgment-brief） |
+| 3 工程/数据 | 稳定性、运行方式、数据质量与覆盖（P0/P1 修复中） |
 
-> 给普通人的一页纸（2026-09-24 · 2 分钟版）：
-> Karios 管的是家里钱中**博收益的那部分（卫星仓）**，每天告诉你买什么、卖什么、买多少。
-> **Live 下单基线**叫**港湾（Harbor）**：S-3 股票核心 + H2 闲置现金停车场。
-> **当前研究/展示/人工操作 canonical** 叫**稳健星舰 H2-a25**：卫星 4 槽×25% + 闲置现金 25% H2 ETF / 75% B3；不改 Harbor Live。
-> H2-a25 独立回测 OOS2/train/valid/long **+238.4/+55.9/+3.2/+738.5**，long MDD **−8.4**、SR **3.50**；K1/K2/K4/K5 PASS，K3 风险未过（总状态 REJECT），不能写成全门 PASS。
-> 旧机会双子星 4×12.5% 路径仍为历史 REJECT；旧 0pt a25 数字只作对照。
-> 下一步：继续观察 H2-a25 的 K3 风险并完成人工账本对账；任何调参或进 Live 都必须另走预注册、paper 20 笔和用户风险授权。
+## 1. 当前状态（2026-12-18 对齐）
 
-
-## 1. 状态看板
+> 这一节是“现在是什么”。2026-10-04 之前的方向、候选、“Live”文字一律按历史看。
+> 当前代码真值：`services/data-sync-service/src/data_sync_service/api/settings_routes.py`
+> (`DEFAULT_STRATEGY_MODE = ORDER_BOOK_MODE = "homeport"`, `ORDER_TIMELINE = "homeport_m30"`）、
+> `service/strategy_config.py` (`S3_CONFIG` / `HK_S3_CONFIG`）、前端 `lib/strategy-settings.ts` 同值。
+> 配方唯一入口：[`strategy-recipes.md`](./modules/strategy-recipes.md)；数值表：[`strategy-params.md`](./modules/strategy-params.md) §1。
 
 | 域 | 状态 |
 |----|------|
-| S-3 选股 | ✅ 封闭（**港湾的股票核心**；参数冻结见 [strategy-params](./modules/strategy-params.md)） |
-| 港湾 Harbor | 🟢 **唯一产品基线**（2026-09-13 冻结 `harbor-p1-20260913`）= [S-3 核心 + 闲置现金 ETF 停车场](./modules/pick-strong-track.md)；三窗增量 +17.2/+13.0/+11.6、long +118.8（2026-09-14 clean 口径） |
-| 旧双子星/择强单轨 | ⚪ 历史：旧 4×12.5% 路径被 B12 REJECT；稳健星舰 H2-a25 是独立研究/展示档，不接 Live |
-| 回测对照 | 🟡 运营阶段 B2–B5/A5 日流程已落地（OPT-135）；S-3 C4 统计仍等 20 笔 |
-| Live 口径 | ✅ 港湾已上线（2026-09-13）——双子星退役 + 前视/账本修复（OPT-178）；T6 展示收敛 OPT-179 |
-| 工程/数据源 | 按需 OPT（124–126 稳定性，127 已冬眠），不改策略 |
+| 默认 / 订单簿 | **母港 M30**（2026-10-04 拍板统一）；M30 = 港湾 × B3 风险预算（权重/时点/再平衡见 strategy-recipes §2） |
+| 港湾 Harbor | 2026-09-13 起的**日落 Live 兼容档**：维持运行、不再开发；S-3 核心 + H2 停车场是 M30 的底座 |
+| 研究 / 展示 | 星舰 B（观察·待复活）、稳健星舰 H2-a25（K3 风险 REJECT）、星港 0.2、2 状态 regime（paper 2026-11-13 启动）；**不接 Live** |
+| 回测 / 验证 | 三窗 walk-forward + 冻结 baseline；[验证门控 v2](./backtests/validation-gates-v2-2026-09-16.md) 为裁决标准（`--verdict v2` 工具化仍待 OPT-213）；历史 REJECT 见 [SUMMARY](./backtests/SUMMARY.md) |
+| 执行 | paper 账本 + 人工确认/人工下单，**无自动券商下单**；真实账户由人执行 |
+| 工程 | P0/P1 修复进行中：S3 live/backtest parity（配置单源、总敞口、流动性、对账）与 Web/Agent 访问边界；其余见 checklist |
 
-## 当前方向（港湾冻结之后）
+**现在最重要的三件事**
 
-- **P0：把港湾跑成产品**——S-3 核心 + 闲置现金停车场；先做完 **OPT-178**（Live 前视/账本修复 + 双子星下线），再谈新增强
-- 停车场落地口径 = **14:30 出信号/执行、闲置即停、因果 trail8、去掉 `MIN_IDLE_PCT` 与 `ETF>STOCK` 门槛**（B11 已验；[B11 档](backtests/stable/etf-parking-baseline-2026-09-13.md)）
-- 旧卫星腿（旧双子星：14:30 名单 / C1 3% / 第 3 日 14:30 卖 / 4×12.5%）**已 REJECT 下线**；当前 H2-a25 是卫星 + 25% H2/75% B3 的独立研究/展示配方，K3 风险观察中，仍不接 Live。[H2-a25 档](backtests/stable/sat-h2-a25-2026-09-24.md)
-- 组合增强候选：**「母港」（Homeport = 港湾 × 风险预算 50/50）** **[B15 · done 2026-09-13 · PASS → 产品候选；后续 B16 上限 / B17 市况开关均 REJECT，静态 50/50 维持]**：修正 NAV + 月初现实再平衡下 K1–K5 全过（2026-09-14 clean 口径：四窗 Sharpe 1.90/3.52/2.26/1.18、MDD −9.0/−5.0/−11.4/−11.6、long +116.3 vs +201.5；2022–23 压测 + 20bp 敏感性均过）。**不进 Live（paper 3/20 + 资本结构需拍板）**；档 [harbor-riskbudget](backtests/stable/harbor-riskbudget-2026-09-13.md)
-- 改策略走仓库根 `AGENTS.md` → Strategy / parameter changes（主流程；拒收总表见 SUMMARY）
-- 脉冲天平仍观察层；S-3 统计 C4 仍等 20 笔平仓
+1. **信任链**：Live / paper 必须与冻结 `S3_CONFIG` 同源；不得再有 live-only overlay 或手工副本。
+2. **两种访问方式**：人看 Web（页面 + `/api`）；Agent 读 `/v1/agent/*`（operator-book / judgment-brief / decision-contract）——两个独立身份、独立 key，不能共用网页密码。
+3. **验证/文档**：文档冲突时以 API / 代码为准；`strategy_config.py` 与 baseline 的每次变化必须过 parity test。
+
+> 旧 `P0-0 ... P0-7` 及“港湾冻结之后”的 2026-08/09 规划已归档为历史背景（下方保留原文，供追溯）；不要再把其中的“Live=港湾 / 候选=双子星 / H2-a25 canonical”当当前事实。
+
+---
 
 ### 产品化缺口盘点（2026-09-09 · 用户逐条拍板）
 

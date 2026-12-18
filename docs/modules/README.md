@@ -2,6 +2,12 @@
 
 本目录包含 Karios 投资分析系统各功能模块的详细业务文档。
 
+> **2026-12-18 状态对齐**：默认 / 订单簿 = **母港 M30**；港湾 Harbor 是日落 Live 兼容档（维持运行、不再开发）。
+> 下方“模块概览 / 模块协作关系 / 典型工作流”保留的是旧的 Screener → Industry Flow → Market Sentiment →
+> News Brief 叙事——这些模块文档已迁到 [`archive/modules-legacy/`](../archive/modules-legacy/)；当前主流程
+> 以 **Watchlist 今日操作 / 决策 Agent（operator book）/ 回测 / 因子库 / Journal** 为准，配方见
+> [`strategy-recipes.md`](./strategy-recipes.md)。
+
 ---
 
 ## 现行策略真值入口（2026-09-24）
@@ -10,7 +16,7 @@
 |------|------|
 | [`strategy-recipes.md`](./strategy-recipes.md) | **现行配方（可重建 spec）**：港湾/母港/星港/双子星/星舰/稳健星舰 H2-a25/星舰 B 的 universe/信号/时点/仓位/出场/闲置现金/成本/闸 + 口径裁决 + 已知漂移 |
 | [`strategy-params.md`](./strategy-params.md) §1 | S-3 参数数值真值表 |
-| [`pick-strong-track.md`](./pick-strong-track.md) | 港湾产品策略真值（S-3 核心 + 闲置现金 ETF 停车场） |
+| [`pick-strong-track.md`](./pick-strong-track.md) | 港湾（日落 Live 档）策略真值：S-3 核心 + 闲置现金 ETF 停车场；母港 M30 的底座 |
 | [`trading-system.md`](./trading-system.md) | ⚠️ 部分过期（S-3 叙事/背景；现行值以上三份为准） |
 
 ---
