@@ -20,8 +20,8 @@ Contents:
   1130-trade audit blotter).
 - ``appended.harbor`` new *closed* S-3 stock-leg trades after the frozen H2d
   long blotter, produced by the frozen S-3 config (truth:
-  ``scripts/run_walk_forward.py`` ``S3_CONFIG``; reused here via
-  ``service/reconciliation.py`` which mirrors it for the weekly recon).
+  ``scripts/run_walk_forward.py`` ``S3_CONFIG``; shared via
+  ``service/strategy_config.py`` so every consumer replays the same dict).
 - ``parking.episodes`` live Harbor parking-leg episodes recomputed through the
   latest complete ETF session with ``harbor.build_harbor_timeline`` (which
   uses ``parking_replay``). Contribution points = the exact additive points
@@ -453,15 +453,10 @@ def replay_sgap_live(start: str, end: str) -> dict[str, Any]:
 
 
 def frozen_s3_config() -> dict[str, Any]:
-    """Frozen CN S-3 config (truth: scripts/run_walk_forward.py S3_CONFIG).
+    """Frozen CN S-3 config, copied from the one canonical config module."""
+    from data_sync_service.service.strategy_config import S3_CONFIG
 
-    ``service/reconciliation.py`` mirrors that dict for the weekly recon; the
-    two fields it omits (next-open entry + the 0.7亿 liquidity gate) are added
-    back so the live Harbor stock-leg replay matches the frozen S-3 recipe.
-    """
-    from data_sync_service.service.reconciliation import S3_CONFIG
-
-    return {**S3_CONFIG, "entry_mode": "next_open", "min_avg_amount": 0.7}
+    return dict(S3_CONFIG)
 
 
 def replay_harbor_live(start: str, end: str) -> dict[str, Any]:

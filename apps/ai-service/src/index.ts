@@ -33,6 +33,8 @@ if (!Number.isInteger(port) || port <= 0 || port > 65535) {
   process.exit(1);
 }
 
-serve({ fetch: app.fetch, port }, (info) => {
-  console.log(`AI service listening on http://127.0.0.1:${info.port}`);
+const hostname = process.env.HOST ?? '127.0.0.1';
+
+serve({ fetch: app.fetch, port, hostname }, (info) => {
+  console.log(`AI service listening on http://${hostname}:${info.port}`);
 });

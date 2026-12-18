@@ -1,7 +1,8 @@
 # 「港湾」（Harbor）核心腿真值
 
 > **核心腿真值（2026-09-13 起）**：**港湾 = S-3 股票核心 + 闲置现金 ETF 停车场**（tag `harbor-p1-20260913`；[B11 实验档](../backtests/stable/etf-parking-baseline-2026-09-13.md)）。  
-> 旧「择强单轨（全资产同权 100% argmax）」已被 OPT-177 证伪；旧「机会双子星」4×12.5% 路径已被 B12 拒收——两段仅作历史档，**不再作实盘默认**。当前默认 `starship_b`（星舰 B）是独立的稳健星舰研究/展示/人工操作档，不改变港湾 Live；`starship_robust`（H2-a25）仍可选。
+> **2026-12-18 状态对齐**：**默认 / 订单簿 = 母港 M30**（[`strategy-recipes.md`](./strategy-recipes.md) §2）；港湾 Harbor 为 2026-09-13 起的**日落 Live 兼容档**（维持运行、不再开发）。`starship_b` 仅为观察档，`starship_robust`（H2-a25）为 K3 风险 REJECT；均不接 Live。
+> 旧「择强单轨（全资产同权 100% argmax）」已被 OPT-177 证伪；旧「机会双子星」4×12.5% 路径已被 B12 拒收——两段仅作历史档，**不再作实盘默认**。
 > **Live 已于 2026-09-13 切换港湾**：前端 / 后端 / paper / 调度全走港湾；旧 `twin_star` 路径与 OPT-178 修复已落地；**2026-09-18 起停车统一到 H2（H-H2-UNIFY），冗余（`harbor_h2` 线 / H2 影子 / 旧 T6）已清理（OPT-226 / OPT-179 ✅）**。
 > S-3 / 停车场 / 套筒等是**子组件**，不是并列的「主策略」。
 > **稳健星舰边界（2026-09-24）**：`starship_robust` 的现行配方是卫星 + `cashShare(T−1)` ×（25% H2 套筒 + 75% B3），报告为 `sat_h2_a25_2026-09-24`；K3 风险未过，不能写成全门 PASS，也不接 Live 下单。
@@ -42,14 +43,14 @@
 
 > **不是「100% argmax 择强」**：ETF 层只停闲置现金，不做"股票 vs ETF 谁最强"的仓位切换。  
 > **不是「纯 S-3」**：S-3 生成 STOCK 候选/持仓；闲置现金由停车场增强（三窗 **+17.2/+13.0/+11.6pt**、long **+118.8pt** vs 纯 S-3——绝对 +55.2/+52.2/+50.3/+201.5；2026-09-14 日历修正后口径）。  
-> **股票核心**：来自 **S-3**；**状态分桶 S-gap** 是并列的独立 A 股腿（可 Timeline `strategy=state_bucket` 单独回测），**不是**港湾替换件。**母港（Homeport）= 港湾 × B3 风险预算 50/50** 亦为 Timeline 选项（`strategy=homeport`，展示口径，非 Live；[B15](../backtests/stable/harbor-riskbudget-2026-09-13.md)）。
+> **股票核心**：来自 **S-3**；**状态分桶 S-gap** 是并列的独立 A 股腿（可 Timeline `strategy=state_bucket` 单独回测），**不是**港湾替换件。**母港（Homeport）= 港湾 × B3 风险预算**；现行默认 M30（w_harbor=0.7），M50（0.5）仅作显式 `strategy=homeport` 审计参考——见 [`strategy-recipes.md`](./strategy-recipes.md) §2。
 
 ---
 
 ## 1. 与旧概念的关系
 
 ```text
-港湾（Harbor · 唯一产品基线）
+港湾（Harbor · 日落 Live 档 · 母港 M30 的底座）
 ├── 股票核心 ← S-3 CN/HK 引擎（gate/score/RS/退出…）提供持仓篮
 ├── 闲置停车场 ← ETF mom60+MA200 argmax + 因果 trail8（只停 idle）
 └── 无候选 → 现金 / REPO

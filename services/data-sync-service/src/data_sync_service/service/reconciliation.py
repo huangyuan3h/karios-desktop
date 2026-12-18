@@ -18,84 +18,16 @@ from statistics import median
 from typing import Any
 
 from data_sync_service.db.daily import fetch_ohlcv_batch_between
-from data_sync_service.db.paper_trading import list_paper_trades
+from data_sync_service.db.paper_trading import SOURCE_S3, SOURCE_S3_HK, list_paper_trades
 from data_sync_service.service.backtest_engine import BacktestConfig, BacktestData, simulate
 from data_sync_service.service.paper_trading import _resolve_ts_code
+from data_sync_service.service.strategy_config import (
+    HK_S3_CONFIG,
+    S3_CONFIG,
+    WINDOWS,
+)
 
 logger = logging.getLogger(__name__)
-
-# Same three fixed windows as run_walk_forward (S-3 audit standard).
-WINDOWS: dict[str, tuple[str, str]] = {
-    "OOS2": ("2024-08-01", "2025-08-01"),
-    "train": ("2025-08-01", "2026-02-01"),
-    "valid": ("2026-03-01", "2026-08-07"),
-}
-
-S3_CONFIG: dict[str, float | int | str] = {
-    "score_threshold": 65.0,
-    "max_hold_days": 60,
-    "stop_loss_pct": -5.0,
-    "target_pnl_pct": 100.0,
-    "score_floor": 0.0,
-    "market": "CN",
-    "gates": "full",
-    "trailing_stop_pct": -8.0,
-    "position_pct": 0.10,
-    "max_positions": 10,
-    "rs_rank_min": 0.5,
-    "diverging_scale": 1.0,
-    "drawdown_circuit_pct": -25.0,
-    # E5 (2026-09-10): cost model already holds slippage; drop the double-count.
-    "slippage_pct": 0.0,
-    "pyramid_trigger_pct": 2.5,
-    "pyramid_add_scale": 0.5,
-    "pyramid_max_adds": 1,
-    "exclude_boards": "300",
-    # OPT-105 (2026-08-13): Strong-regime ATR stops — must mirror S3_CONFIG
-    # so the audit replays the exact backtest rule set.
-    "atr_stop_mult": 2.0,
-    "atr_stop_strong_only": True,
-    # TIP-014 (2026-08-14): weak/neutral-day entry block + env-aware entry
-    # style — mirrors the S-3 audit config so the recon replays the exact
-    # rule set.
-    "neutral_block": True,
-    "entry_style": "auto",
-    "entry_style_rs_min": 0.7,
-    "entry_style_dip_min": 3.0,
-    "max_hold_env_shorten": 45,
-    # D3 (2026-08-15): env-aware position sizing — uptrend 1.25x / fan 0.75x
-    # (v4, 同 S3_CONFIG; 三窗全升, 长窗 +64pt)。
-    "env_position_scale": "uptrend:1.25,fan:0.75",
-    # E2 (2026-08-14): panic_cooldown 3→2 — 同 S3_CONFIG (弱市年冷却过严)。
-    "panic_cooldown_days": 2,
-    # TIP-017 B (2026-09-10 固化): national-team gate — CN only (三窗 +0 /
-    # long +20.0pt)。同 S3_CONFIG，审计回放须含此门。
-    "national_team_gate": True,
-}
-
-HK_S3_CONFIG: dict[str, float | int | str] = {
-    "score_threshold": 65.0,
-    "max_hold_days": 60,
-    "stop_loss_pct": -5.0,
-    "target_pnl_pct": 100.0,
-    "score_floor": 0.0,
-    "market": "HK",
-    "gates": "regime",
-    "trailing_stop_pct": -12.0,
-    "position_pct": 0.10,
-    "max_positions": 20,
-    "rs_rank_min": 0.6,
-    "diverging_scale": 1.0,
-    "drawdown_circuit_pct": -25.0,
-    # E5 (2026-09-10): cost model already holds HK slippage; drop the double-count.
-    "slippage_pct": 0.0,
-    "pyramid_trigger_pct": 2.5,
-    "pyramid_add_scale": 0.5,
-    "pyramid_max_adds": 1,
-    "exclude_boards": "",
-    # 2026-09-09: HK T+2 settlement (same as scripts/run_walk_forward.py).
-    "settle_lock_sessions": 2,
-}
 
 
 def _mk_config(market: str, start: str, end: str) -> BacktestConfig:
@@ -161,10 +93,31 @@ def _is_parking_symbol(symbol: str) -> bool:
 
 
 def _paper_holdings_on(day: str) -> dict[str, dict]:
-    """symbol -> row for paper trades open on `day` (S-3 stock legs only)."""
+    """symbol -> row for paper trades open on `day` (S-3 stock legs only).
+
+    Only the two S-3 source lines belong to this reconciliation. TV / ALPHA /
+    MANUAL are separate paper books, and parking has its own recon. Read the
+    full open book (no default 50-row cap) so older legs cannot silently
+    become "missing".
+    """
     out: dict[str, dict] = {}
-    for row in list_paper_trades():
-        sym = str(row.get("symbol"))
+    for row in list_paper_trades(limit=None):
+        sym = str(row.get("symbol") or "")
+        src = row.get("source")
+        if src in (None, ""):
+            # Pre-0018_source_attribution rows carry source=NULL; exclude
+            # parking first, then attribute non-parking stock rows by symbol
+            # market (HK: -> S3HK, else S3).
+            if _is_parking_symbol(sym):
+                continue
+            is_hk = sym.startswith("HK:")
+            row = {
+                **row,
+                "source": SOURCE_S3_HK if is_hk else SOURCE_S3,
+                "market": "HK" if is_hk else "CN",
+            }
+        elif src not in (SOURCE_S3, SOURCE_S3_HK):
+            continue
         if _is_parking_symbol(sym):
             continue
         if row.get("status") == "open" and _entry(row) <= day:

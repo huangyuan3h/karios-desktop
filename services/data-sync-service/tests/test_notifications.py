@@ -272,6 +272,7 @@ def test_build_notifications_sorts_high_first(monkeypatch) -> None:
     monkeypatch.setattr(nf, "_rolling_oos_warning", lambda: [])
     monkeypatch.setattr(nf, "_pyramid_trigger_alerts", lambda ctx=None: [])
     monkeypatch.setattr(nf, "_third_asset_notification", lambda: [])
+    monkeypatch.setattr(nf, "_factor_monitor_alerts", lambda: [])
     monkeypatch.setattr(
         nf, "_load_health_ctx", lambda: {"blocks": {}, "pick": None, "tradeDate": None}
     )
@@ -355,6 +356,7 @@ def test_build_notifications_includes_recon(monkeypatch) -> None:
     )
     monkeypatch.setattr(nf, "_rolling_oos_warning", lambda: [])
     monkeypatch.setattr(nf, "_third_asset_notification", lambda: [])
+    monkeypatch.setattr(nf, "_factor_monitor_alerts", lambda: [])
     monkeypatch.setattr(
         nf, "_load_health_ctx", lambda: {"blocks": {}, "pick": "STOCK", "tradeDate": None}
     )

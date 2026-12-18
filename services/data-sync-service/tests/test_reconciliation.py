@@ -51,7 +51,7 @@ def test_reconcile_day_matches_paper(monkeypatch) -> None:
         },
         # CN:600002 held per backtest but NOT in paper → missing.
     ]
-    monkeypatch.setattr(recon, "list_paper_trades", lambda: paper)
+    monkeypatch.setattr(recon, "list_paper_trades", lambda **_kwargs: paper)
     with (
         patch.object(recon, "simulate", return_value=_fake_run()),
         patch.object(recon, "BacktestData", return_value=None),
@@ -81,10 +81,10 @@ def test_reconcile_day_entry_skew_and_extra(monkeypatch) -> None:
             "status": "open",
             "entryDate": "2026-08-06",
             "market": "CN",
-            "source": "ALPHA",
+            "source": "S3",
         },  # extra vs backtest
     ]
-    monkeypatch.setattr(recon, "list_paper_trades", lambda: paper)
+    monkeypatch.setattr(recon, "list_paper_trades", lambda **_kwargs: paper)
     with (
         patch.object(recon, "simulate", return_value=_fake_run()),
         patch.object(recon, "BacktestData", return_value=None),
@@ -92,8 +92,75 @@ def test_reconcile_day_entry_skew_and_extra(monkeypatch) -> None:
         out = recon.reconcile_day("2026-08-07")
     m = out["markets"]["CN"]
     assert m["aligned"] == 1 and m["alignedList"][0]["entrySkew"] is True
-    assert m["extra"] == 1 and m["extraList"][0]["source"] == "ALPHA"
+    assert m["extra"] == 1 and m["extraList"][0]["source"] == "S3"
     assert m["missing"] == 1
+
+
+def test_paper_holdings_excludes_other_sources_and_reads_full_book(monkeypatch) -> None:
+    rows = [
+        {"symbol": "CN:600001", "source": "S3", "status": "open", "entryDate": "2026-08-05"},
+        {"symbol": "HK:00700", "source": "S3HK", "status": "open", "entryDate": "2026-08-05"},
+        {"symbol": "CN:600002", "source": "TV", "status": "open", "entryDate": "2026-08-05"},
+        {"symbol": "CN:600003", "source": "ALPHA", "status": "open", "entryDate": "2026-08-05"},
+        {"symbol": "CN:600004", "source": "MANUAL", "status": "open", "entryDate": "2026-08-05"},
+        {"symbol": "ETF:513350", "source": "S3", "status": "open", "entryDate": "2026-08-05"},
+    ]
+    seen: dict = {}
+
+    def fake_list(**kwargs):
+        seen.update(kwargs)
+        return rows
+
+    monkeypatch.setattr(recon, "list_paper_trades", fake_list)
+    holds = recon._paper_holdings_on("2026-08-07")
+    assert set(holds) == {"CN:600001", "HK:00700"}
+    assert seen == {"limit": None}
+
+
+def test_paper_holdings_includes_legacy_null_source_stock_rows(monkeypatch) -> None:
+    rows = [
+        {
+            "symbol": "CN:600001",
+            "source": None,
+            "status": "open",
+            "entryDate": "2026-08-05",
+            "market": "CN",
+        },
+        {
+            "symbol": "HK:00700",
+            "source": None,
+            "status": "open",
+            "entryDate": "2026-08-05",
+            "market": "CN",
+        },
+        {
+            "symbol": "CN:600002",
+            "source": "",
+            "status": "open",
+            "entryDate": "2026-08-05",
+        },
+        {
+            "symbol": "ETF:513350",
+            "source": None,
+            "status": "open",
+            "entryDate": "2026-08-05",
+            "market": "CN",
+        },
+        {
+            "symbol": "511260.SH",
+            "source": None,
+            "status": "open",
+            "entryDate": "2026-08-05",
+            "market": "CN",
+        },
+    ]
+    monkeypatch.setattr(recon, "list_paper_trades", lambda **_kwargs: rows)
+    holds = recon._paper_holdings_on("2026-08-07")
+    assert set(holds) == {"CN:600001", "HK:00700", "CN:600002"}
+    assert holds["CN:600001"]["source"] == "S3"
+    assert holds["HK:00700"]["source"] == "S3HK"
+    assert holds["HK:00700"]["market"] == "HK"
+    assert holds["CN:600002"]["source"] == "S3"
 
 
 def test_reconcile_day_ignores_parking_etf(monkeypatch) -> None:
@@ -125,7 +192,7 @@ def test_reconcile_day_ignores_parking_etf(monkeypatch) -> None:
             "source": "multi_sleeve",
         },
     ]
-    monkeypatch.setattr(recon, "list_paper_trades", lambda: paper)
+    monkeypatch.setattr(recon, "list_paper_trades", lambda **_kwargs: paper)
     with (
         patch.object(recon, "simulate", return_value=_fake_run()),
         patch.object(recon, "BacktestData", return_value=None),
@@ -149,7 +216,7 @@ def test_reconcile_day_hk_market(monkeypatch) -> None:
             "source": "S3HK",
         },
     ]
-    monkeypatch.setattr(recon, "list_paper_trades", lambda: paper)
+    monkeypatch.setattr(recon, "list_paper_trades", lambda **_kwargs: paper)
 
     def _hk_run():
         r = _fake_run()
@@ -198,7 +265,7 @@ def test_run_and_persist(monkeypatch) -> None:
             "source": "S3",
         }
     ]
-    monkeypatch.setattr(recon, "list_paper_trades", lambda: paper)
+    monkeypatch.setattr(recon, "list_paper_trades", lambda **_kwargs: paper)
     rows = []
 
     def _fake_insert(**kw):

@@ -13,9 +13,9 @@ Entry rules (S-3, identical to BacktestConfig S-3):
   - regime != Weak (Strong full size / Diverging full size, scale 1.0)
   - sector flow not all-negative AND industry on the mainline whitelist
   - RS percentile >= 0.5 (whole market, 20d)
-  - not in panic cooldown (panic day + 3 trade days)
+  - not in panic cooldown (panic day + 2 trade days)
   - not already held (live registry) and no open paper row
-  - sorted by score desc, capped at max_positions, 5% sleeve each
+  - sorted by score desc, capped at max_positions, 10% sleeve each
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from data_sync_service.db.paper_trading import (
 )
 from data_sync_service.service.backtest_engine import (
     BacktestConfig,
+    _load_avg_amount,
     _load_flow_mainline_data,
     _load_industries,
     _load_regime_by_day,
@@ -51,30 +52,31 @@ from data_sync_service.service.paper_cost_model import (
     round_trip_cost_pct_at,
 )
 from data_sync_service.service.paper_trading import _holding_days_for, _resolve_ts_code
+from data_sync_service.service.strategy_config import HK_S3_CONFIG, S3_CONFIG
 from data_sync_service.service.trendok import _lookup_stock_basic
 
 logger = logging.getLogger(__name__)
 
-S3_SCORE_THRESHOLD = 65.0
-S3_RS_MIN = 0.5
-# HK RS floor matches the HK backtest baseline (HK_S3_CONFIG.rs_rank_min=0.6,
-# strategy-params.md §HK) — the shared 0.5 is the CN S-3 floor (2026-08-11).
-S3_RS_MIN_HK = 0.6
-S3_MAX_POSITIONS = 10
+S3_SCORE_THRESHOLD = float(S3_CONFIG["score_threshold"])
+S3_RS_MIN = float(S3_CONFIG["rs_rank_min"])
+S3_RS_MIN_HK = float(HK_S3_CONFIG["rs_rank_min"])
+S3_MAX_POSITIONS = int(S3_CONFIG["max_positions"])
 # 2026-08-12 (long-window defence): drawdown circuit breaker — live mirror
 # of backtest drawdown_circuit_pct=-25 (30d realized window).
 # Realized net pnl over trailing 30 days <= -25% → block new S-3 entries
 # (2022/2023 showed the entry edge turns negative in losing streaks).
 # 2026-08-12: CN line only. 2026-09-09 (TIP-016 B): HK line added
 # (per-line books; walk-forward PASS).
-# 2026-08-12 (OPT-094): red-light block — walk-forward verified (OOS2 win
-# 48→51%, valid win 61→79% & total +10.7pt, no window worse). CN line only;
-# HK index lights show no separation (OPT-093) so HK stays unblocked.
+# 2026-08-12 (OPT-094): CN red-light block. The frozen S3_CONFIG does not
+# include "light_red_block" yet; live keeps the defensive red-day block ON
+# per OPT-094 and user decision (S3_LIGHT_RED_BLOCK = True), pending a separate
+# pre-registered re-freeze that writes "light_red_block": True into S3_CONFIG
+# to align with the backtest.
 S3_LIGHT_RED_BLOCK = True
-S3_CIRCUIT_PCT = -25.0
+S3_CIRCUIT_PCT = float(S3_CONFIG["drawdown_circuit_pct"])
 S3_CIRCUIT_WINDOW_DAYS = 30
 S3_CIRCUIT_MIN_TRADES = 3
-S3_POSITION_PCT = 0.10  # per-sleeve size — SAME as the backtest (10%×10=100%)
+S3_POSITION_PCT = float(S3_CONFIG["position_pct"])
 # 2026-08-11: paper was 5% (conservative); user decision: paper must mirror
 # the backtest exactly, so paper book results are directly comparable to the
 # backtest numbers. position_pct is a pure leverage knob (sharpe-invariant,
@@ -88,8 +90,11 @@ S3_POSITION_PCT = 0.10  # per-sleeve size — SAME as the backtest (10%×10=100%
 #   - walk-forward: exclude_boards=300 → OOS2 +124.3 vs 106.9 (+17.4pt, DD
 #     21.0→18.7), train +151.1 vs 147.5 (+3.6pt), valid +77.2 flat (DD 5.8→5.0).
 #     Excluding STAR as well destroys valid (43.8, -30.1pt) — rejected.
-# Empty tuple = no board filter.
-S3_EXCLUDE_BOARDS: tuple[str, ...] = ("300",)
+# Empty tuple = no board filter. The config stores a comma-separated string
+# because BacktestConfig parses that form; derive the live tuple from it.
+S3_EXCLUDE_BOARDS: tuple[str, ...] = tuple(
+    code.strip() for code in str(S3_CONFIG["exclude_boards"]).split(",") if code.strip()
+)
 
 # RS-rotation swap params (validated on backtest double windows 2026-08-09):
 # a held S-3 trade whose RS falls into the weakest 30% after >= 10 days is
@@ -115,9 +120,9 @@ SWAP_ENABLED = False
 # a high-win-rate pool, so confirming EARLIER captures more of the move.
 # 2.5% chosen as the explainable floor ("held above cost for ~2 sessions")
 # instead of 1% (noise-level, +3pt only) or 0 (no business meaning).
-PYRAMID_TRIGGER_PCT = 2.5
-PYRAMID_ADD_SCALE = 0.5
-PYRAMID_MAX_ADDS = 1
+PYRAMID_TRIGGER_PCT = float(S3_CONFIG["pyramid_trigger_pct"])
+PYRAMID_ADD_SCALE = float(S3_CONFIG["pyramid_add_scale"])
+PYRAMID_MAX_ADDS = int(S3_CONFIG["pyramid_max_adds"])
 PYRAMID_ENABLED = True
 
 SENTIMENT_BLOCK_MODES = ("no_new_positions", "extreme_caution")
@@ -125,7 +130,7 @@ SENTIMENT_BLOCK_MODES = ("no_new_positions", "extreme_caution")
 # E2 (2026-08-14): panic cooldown 3→2 — mirrors the backtest S3_CONFIG
 # (panic_cooldown_days=2). 情绪历史回填后弱市年 3 天冷却锁死交易;
 # 长窗 +34.7pt / DD 45.1→33.0 (三窗+蒙特卡洛验证)。
-PANIC_COOLDOWN_DAYS = 2
+PANIC_COOLDOWN_DAYS = int(S3_CONFIG["panic_cooldown_days"])
 
 # TIP-014 (2026-08-14): implicit-weak breadth ratio (up/down < 0.5 blocks
 # new CN entries). Mirrors execution_gate.WEAK_RATIO_MAX + env_label.
@@ -136,15 +141,26 @@ WEAK_RATIO_MAX = 0.5
 # (RS>=ENTRY_STYLE_RS_MIN, NOT in pullback); fan → dip (RS>=rs_min AND in
 # pullback <= -ENTRY_STYLE_DIP_MIN); weak/neutral → blocked (handled by
 # the sentiment block above); unknown → no style filter.
-ENTRY_STYLE_RS_MIN = 0.7
-ENTRY_STYLE_DIP_MIN = 3.0
+ENTRY_STYLE_RS_MIN = float(S3_CONFIG["entry_style_rs_min"])
+ENTRY_STYLE_DIP_MIN = float(S3_CONFIG["entry_style_dip_min"])
+
 
 # D3 (2026-08-15): environment-aware position sizing — live mirror of the S-3
 # backtest config (env_position_scale="uptrend:1.25,fan:0.75", v4). A new CN
 # entry on an uptrend day gets a 1.25x sleeve (主升日质量最高放大下注), a fan
 # day 0.75x (电风扇减仓控尾). weak/neutral days never reach here (blocked
 # upstream). Same values as scripts/run_walk_forward.py S3_CONFIG.
-ENV_POSITION_SCALE = {"uptrend": 1.25, "fan": 0.75}
+def _parse_env_position_scale(raw: object) -> dict[str, float]:
+    """Parse the canonical ``uptrend:1.25,fan:0.75`` config string."""
+    out: dict[str, float] = {}
+    for part in str(raw).split(","):
+        label, sep, value = part.partition(":")
+        if sep and label.strip():
+            out[label.strip()] = float(value)
+    return out
+
+
+ENV_POSITION_SCALE = _parse_env_position_scale(S3_CONFIG["env_position_scale"])
 
 
 def _env_position_scale_for(sentiment_items: list[dict[str, Any]]) -> float:
@@ -278,7 +294,7 @@ def _open_paper_symbols() -> set[str]:
     from data_sync_service.db.paper_trading import list_paper_trades
 
     out: set[str] = set()
-    for row in list_paper_trades(status="open"):
+    for row in list_paper_trades(status="open", limit=None):
         sym = str(row.get("symbol") or "")
         if sym:
             out.add(sym)
@@ -339,7 +355,20 @@ def _circuit_blocked(*, as_of: str, market: str = "CN") -> bool:
     from datetime import date, timedelta
 
     cutoff = (date.fromisoformat(as_of) - timedelta(days=S3_CIRCUIT_WINDOW_DAYS)).isoformat()
-    closed = list_paper_trades(status="closed", market=market, limit=1000)
+    source = SOURCE_S3_HK if market == "HK" else SOURCE_S3
+    closed = []
+    for r in list_paper_trades(status="closed", limit=None):
+        sym = str(r.get("symbol") or "")
+        if _is_parking_sleeve_symbol(sym):
+            continue
+        row_source = r.get("source")
+        if row_source in (None, ""):
+            # Pre-0018_source_attribution rows carry source=NULL; attribute
+            # non-parking stock rows by symbol market (HK: -> S3HK, else S3).
+            row_source = SOURCE_S3_HK if sym.startswith("HK:") else SOURCE_S3
+        if row_source != source:
+            continue
+        closed.append(r)
     recent = []
     for r in closed:
         cd = str(r.get("closeDate") or r.get("close_date") or "")
@@ -399,6 +428,7 @@ def build_s3_candidates(
     day = trade_date or today_iso()
     is_hk = market == "HK"
     rs_min = S3_RS_MIN_HK if is_hk else S3_RS_MIN
+    min_avg_amount = float(HK_S3_CONFIG["min_avg_amount"] if is_hk else S3_CONFIG["min_avg_amount"])
     cfg = BacktestConfig(
         start_date=day,
         end_date=day,
@@ -407,6 +437,7 @@ def build_s3_candidates(
         gates="regime" if is_hk else "full",
         rs_rank_min=rs_min,
         diverging_scale=1.0,
+        min_avg_amount=min_avg_amount,
     )
     regime_by_day = _load_regime_by_day(cfg, [day])
     panic = get_panic_cooldown(days=10, cooldown_days=PANIC_COOLDOWN_DAYS, as_of_date=day)
@@ -543,6 +574,9 @@ def build_s3_candidates(
     style = None
     if not is_hk:
         style = _env_style_for(sentiment_items)
+    avg_amount_by_day: dict[str, dict[str, float]] = {}
+    if min_avg_amount > 0:
+        avg_amount_by_day = _load_avg_amount(cfg, [day], set(resolved.values()))
     for sym in sorted(scores, key=lambda s: -scores[s]):
         score = scores[sym]
         if score < S3_SCORE_THRESHOLD:
@@ -571,6 +605,10 @@ def build_s3_candidates(
         code = str(sym).split(":")[-1]
         if S3_EXCLUDE_BOARDS and code[:3] in S3_EXCLUDE_BOARDS:
             continue
+        if min_avg_amount > 0:
+            amt = avg_amount_by_day.get(day, {}).get(ts)
+            if amt is None or amt < min_avg_amount:
+                continue
         if not is_hk:
             industry = industry_by_ts.get(ts) or ""
             if not industry or industry not in mainline:
@@ -592,10 +630,59 @@ def build_s3_candidates(
 
 
 def _s3_open_holds(source: str = SOURCE_S3) -> list[dict[str, Any]]:
-    """Open paper trades that follow the S-3 strategy (source='S3' / 'S3HK')."""
+    """Open S-3 stock legs (source='S3' / 'S3HK'); exclude parking sleeves.
+
+    The parking mirror historically also writes source='S3' with a percentage
+    sleeve (e.g. 100.0 for a 100% idle parking leg). It is not an S-3 stock
+    position, so it must not consume a stock slot or the 100% stock cash cap.
+    """
     from data_sync_service.db.paper_trading import list_paper_trades
 
-    return [r for r in list_paper_trades(status="open") if r.get("source") == source]
+    return [
+        r
+        for r in list_paper_trades(status="open", source=source, limit=None)
+        if r.get("source") == source and not _is_parking_sleeve_symbol(r.get("symbol"))
+    ]
+
+
+def _is_parking_sleeve_symbol(symbol: object) -> bool:
+    """True for the four parking ETFs even when the mirror tagged them source=S3."""
+    from data_sync_service.service.multi_asset_sleeve import multi_key_for_symbol
+
+    return multi_key_for_symbol(str(symbol or "")) is not None
+
+
+def _s3_row_sleeve_pct(row: dict[str, Any]) -> float:
+    """Stored sleeve weight as a fraction; legacy rows without one count at
+    the default 10%. Uses sleeve_paper_auto.normalize_sleeve_pct so legacy
+    percent rows (10.0) and fraction rows (0.10) both yield 0.10."""
+    from data_sync_service.service.sleeve_paper_auto import normalize_sleeve_pct
+
+    raw = row.get("sleevePct")
+    if raw is None:
+        raw = row.get("sleeve_pct")
+    if raw is None:
+        return S3_POSITION_PCT
+    value = normalize_sleeve_pct(raw) / 100.0
+    return value if value > 0 else S3_POSITION_PCT
+
+
+def _s3_main_leg_symbols(holds: list[dict[str, Any]]) -> set[str]:
+    """Distinct main-position symbols (pyramid-add legs do not take a slot)."""
+    out: set[str] = set()
+    for row in holds:
+        why = str(row.get("whyAtEntry") or row.get("why_at_entry") or "")
+        if "pyramid-add" in why:
+            continue
+        sym = str(row.get("symbol") or "")
+        if sym:
+            out.add(sym)
+    return out
+
+
+def _s3_open_exposure(holds: list[dict[str, Any]]) -> float:
+    """Total booked S-3 sleeve exposure, including pyramid-add legs."""
+    return sum(_s3_row_sleeve_pct(row) for row in holds)
 
 
 def _fetch_closes(ts_codes: list[str]) -> dict[str, float]:
@@ -629,10 +716,12 @@ def _pyramid_adds(
     """S-3 pyramiding: add a half sleeve at same-day close when the main leg
     is up >= PYRAMID_TRIGGER_PCT. Idempotent per (symbol, entry_date, side);
     at most PYRAMID_MAX_ADDS adds per symbol (counted via the 'pyramid-add'
-    marker in existing open S-3 rows). 2026-08-11 (T4): sleeve scales with
-    the week's market allocation; a 0-weight market adds no capital."""
+    marker in existing open S-3 rows). Add size mirrors the engine: half of
+    the main leg's stored entry weight (which already includes entry-day
+    allocation/env scaling), and it must respect the 100% cash cap."""
     if not PYRAMID_ENABLED or PYRAMID_MAX_ADDS <= 0 or sleeve_scale <= 0:
         return 0
+    exposure = _s3_open_exposure(holds)
     n = 0
     for h in holds:
         sym = str(h.get("symbol") or "")
@@ -657,6 +746,9 @@ def _pyramid_adds(
         gross = (px - entry) / entry * 100.0
         if gross < PYRAMID_TRIGGER_PCT:
             continue
+        add_pct = _s3_row_sleeve_pct(h) * PYRAMID_ADD_SCALE
+        if exposure + add_pct > 1.0 + 1e-9:
+            continue
         try:
             row = insert_paper_trade(
                 symbol=sym,
@@ -664,7 +756,7 @@ def _pyramid_adds(
                 side="BUY",
                 entry_price=px,
                 why_at_entry=f"S-3 pyramid-add (main leg +{gross:.0f}%)",
-                sleeve_pct=S3_POSITION_PCT * PYRAMID_ADD_SCALE * sleeve_scale,
+                sleeve_pct=add_pct,
                 source=source,
                 market=("HK" if source == SOURCE_S3_HK else "CN"),
             )
@@ -672,6 +764,7 @@ def _pyramid_adds(
             logger.warning("paper_s3 pyramid-add failed for %s: %s", sym, exc)
             continue
         if row is not None:
+            exposure += add_pct
             n += 1
     return n
 
@@ -841,7 +934,7 @@ def _hk_settled_cash(*, day: str) -> dict[str, Any]:
             except (TypeError, ValueError):
                 continue
         unsettled = 0.0
-        for r in list_paper_trades(status="closed", market="HK", limit=500):
+        for r in list_paper_trades(status="closed", market="HK", limit=None):
             if r.get("source") != SOURCE_S3_HK:
                 continue
             if r.get("closeReason") == CLOSE_REASON_SWAPPED:
@@ -893,6 +986,7 @@ def run_intake_s3(
     from data_sync_service.db.paper_trading import today_iso
 
     source = SOURCE_S3_HK if market == "HK" else SOURCE_S3
+    effective_max = min(max_positions, S3_MAX_POSITIONS)
     day = trade_date or today_iso()
     # T4 (2026-08-11): shared capital pool — the week's R5c weights scale the
     # sleeve; a 0-weight market opens no NEW positions (existing holdings keep
@@ -932,7 +1026,7 @@ def run_intake_s3(
         logger.warning("paper_s3 pyramiding failed: %s", exc)
 
     try:
-        candidates = build_s3_candidates(trade_date=day, max_positions=max_positions, market=market)
+        candidates = build_s3_candidates(trade_date=day, max_positions=effective_max, market=market)
     except Exception as exc:  # noqa: BLE001
         summary["error"] = f"build_s3_candidates failed: {exc}"
         logger.warning("paper_s3 build failed: %s", exc)
@@ -994,6 +1088,23 @@ def run_intake_s3(
             logger.warning("paper_s3 env position scale failed (fallback 1.0): %s", exc)
     sleeve = S3_POSITION_PCT * sleeve_scale * env_scale
 
+    # Live book budget: count distinct main legs (adds do not consume a slot)
+    # and total booked sleeve exposure (adds do consume cash). Read the book
+    # after pyramid-adds and swaps, because swaps close the old leg first.
+    try:
+        current_holds = _s3_open_holds(source=source)
+    except Exception as exc:  # noqa: BLE001
+        pending = len(candidates) + len(swapped_cands)
+        logger.warning("paper_s3 open exposure snapshot failed; skipping new entries: %s", exc)
+        summary["skipped"] += pending
+        summary["skippedReasons"]["holdings-unavailable"] = (
+            summary["skippedReasons"].get("holdings-unavailable", 0) + pending
+        )
+        return summary
+    open_symbols = _s3_main_leg_symbols(current_holds)
+    open_slots = max(0, effective_max - len(open_symbols))
+    open_exposure = _s3_open_exposure(current_holds)
+
     # OPT-148: HK T+2 settled-cash ledger — only settled cash opens new
     # sleeves. CN untouched; swap-ins bypass (engine parity: swaps move no
     # cash). Ledger outage falls back to pre-ledger behavior, loudly.
@@ -1054,6 +1165,14 @@ def run_intake_s3(
                 summary["skippedReasons"].get("no-next-open", 0) + 1
             )
             continue
+        if cand["symbol"] not in open_symbols and open_slots <= 0:
+            summary["skipped"] += 1
+            summary["skippedReasons"]["sleeve"] = summary["skippedReasons"].get("sleeve", 0) + 1
+            continue
+        if open_exposure + sleeve > 1.0 + 1e-9:
+            summary["skipped"] += 1
+            summary["skippedReasons"]["cash_cap"] = summary["skippedReasons"].get("cash_cap", 0) + 1
+            continue
         name = by_name.get(ts)
         why = (
             f"S-3 swap-in {cand['regime']} score={cand['score']:.0f} rs={cand['rs']:.0%} "
@@ -1093,6 +1212,10 @@ def run_intake_s3(
                 summary["skippedReasons"].get("duplicate", 0) + 1
             )
             continue
+        if cand["symbol"] not in open_symbols:
+            open_symbols.add(cand["symbol"])
+            open_slots -= 1
+        open_exposure += sleeve
         summary["swappedIn"] += 1
         summary.setdefault("symbols", []).append(
             {
@@ -1113,6 +1236,7 @@ def run_intake_s3(
                 summary["skippedReasons"].get("no-close-price", 0) + 1
             )
             continue
+        need: float | None = None
         if market == "HK" and settle_ok:
             need = float(sleeve) * (1.0 + entry_cost_frac("HK", float(px)))
             if settled_cash + 1e-9 < need:
@@ -1121,7 +1245,6 @@ def run_intake_s3(
                     summary["skippedReasons"].get("settle-lock", 0) + 1
                 )
                 continue
-            settled_cash -= need
         fill = resolve_next_open_fill(ts, day, signal_close=float(px))
         if fill is None:
             summary["skipped"] += 1
@@ -1129,6 +1252,16 @@ def run_intake_s3(
                 summary["skippedReasons"].get("no-next-open", 0) + 1
             )
             continue
+        if cand["symbol"] not in open_symbols and open_slots <= 0:
+            summary["skipped"] += 1
+            summary["skippedReasons"]["sleeve"] = summary["skippedReasons"].get("sleeve", 0) + 1
+            continue
+        if open_exposure + sleeve > 1.0 + 1e-9:
+            summary["skipped"] += 1
+            summary["skippedReasons"]["cash_cap"] = summary["skippedReasons"].get("cash_cap", 0) + 1
+            continue
+        if need is not None:
+            settled_cash -= need
         name = by_name.get(ts)
         why = (
             f"S-3 {cand['regime']} score={cand['score']:.0f} rs={cand['rs']:.0%} "
@@ -1168,6 +1301,10 @@ def run_intake_s3(
                 summary["skippedReasons"].get("duplicate", 0) + 1
             )
             continue
+        if cand["symbol"] not in open_symbols:
+            open_symbols.add(cand["symbol"])
+            open_slots -= 1
+        open_exposure += sleeve
         summary["inserted"] += 1
         summary.setdefault("symbols", []).append(
             {"symbol": cand["symbol"], "name": name, "score": cand["score"], "sleevePct": sleeve}

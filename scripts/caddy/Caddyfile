@@ -1,0 +1,82 @@
+# Karios gateway (human Web + read-only Agent).
+# Install: cp scripts/caddy/Caddyfile ~/.karios/Caddyfile
+# Required env: KARIOS_GATEWAY_KEY, KARIOS_AGENT_READ_KEY, KARIOS_LOG_DIR.
+# Both listeners bind loopback only; cloudflared is the only public ingress.
+{
+	auto_https off
+}
+
+http://:8443 {
+	bind 127.0.0.1
+	log {
+		output file {$KARIOS_LOG_DIR}/caddy-access.log
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Karios-Key delete
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+
+	@ui path / /_next/* /manifest.webmanifest /sw.js /favicon.ico /icon-192.png /icon-512.png /apple-touch-icon.png /file.svg /globe.svg /next.svg /vercel.svg /window.svg
+	handle @ui {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	@ai path /ai/*
+	handle @ai {
+		uri strip_prefix /ai
+		@aiok header X-Karios-Key "{$KARIOS_GATEWAY_KEY}"
+		handle @aiok {
+			reverse_proxy 127.0.0.1:4310
+		}
+		respond 401
+	}
+
+	@apiok header X-Karios-Key "{$KARIOS_GATEWAY_KEY}"
+	handle @apiok {
+		reverse_proxy 127.0.0.1:4330
+	}
+
+	respond 401
+}
+
+# Dedicated agent door: never serves UI, /api, /ai, /docs or arbitrary writes.
+# GET/HEAD on /v1/* plus the one settings read; the only non-GET exception is
+# the existing confirmation logbook POST (no order / position mutation).
+http://:8444 {
+	bind 127.0.0.1
+	log {
+		output file {$KARIOS_LOG_DIR}/caddy-access.log
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Karios-Key delete
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+
+	@agent_read {
+		method GET HEAD
+		path /v1/* /settings/strategy-mode
+		header Authorization "Bearer {$KARIOS_AGENT_READ_KEY}"
+	}
+	handle @agent_read {
+		reverse_proxy 127.0.0.1:4330
+	}
+
+	@agent_confirm {
+		method POST
+		path /v1/agent/daily-confirm
+		header Authorization "Bearer {$KARIOS_AGENT_READ_KEY}"
+	}
+	handle @agent_confirm {
+		reverse_proxy 127.0.0.1:4330
+	}
+
+	respond 403
+}

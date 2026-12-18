@@ -41,12 +41,13 @@
 | `diverging_scale` | 1.0 | Diverging 日仓位不缩 |
 
 - **HK 腿差异**（`HK_S3_CONFIG`，`run_walk_forward.py:138-173`）：`gates="regime"`、`trailing_stop_pct=-12`、`rs_rank_min=0.6`、`max_positions=10`、`settle_lock_sessions=2`（T+2）、`min_avg_amount=0`。
-  ⚠️ `service/reconciliation.py:34-96` 有一份副本（缺 `entry_mode="next_open"`、HK `max_positions=20`）——只用于对账，**真值以 `run_walk_forward` 为准**（见 §7 漂移 4）。
+  **真值入口**：同一份 `service/strategy_config.py`；`service/reconciliation.py`、`rolling_oos_job.py`、`factor_live.py`、`api/backtest_routes.py`、`paper_s3.py` 已全部改为 import / 派生（2026-12-18），不再保留第二份 dict。
 - **数据/信号**：分数 = `watchlist_score_daily`（TrendOK 落库值，引擎 `skip_live_score_lookup=True` 防读未来分）；价格 = `daily` **qfq**；regime = `get_index_signals` + `classify_market_regime`；主线 = SW L1 资金流 Top3 五日净流入 ∪ 当日≥20 亿且排名升≥10；情绪 = `market_cn_sentiment_daily.risk_mode`。
 - **T+1 / 涨跌停**：涨停不买（主板 10% / 创科 20% / 北交所 30%；next_open 以**信号日**收盘为基准判定一字）；跌停不卖（当日 exit/add 决策顺延）；next_open 成交当日（holding≤1）的卖因作废。
 - **出场优先级**：`stop_hit > target_hit > score_floor > pool_exit > max_hold`，trail 用收盘峰值回撤（`paper_trading.py:641-699`）。
 - **现金约束**：总名义 ≤100%。
-- **外闸**：panic / drawdown circuit / neutral_block / national_team_gate / light_red（CN paper）。
+- **外闸**：panic / drawdown circuit / neutral_block / national_team_gate。
+  - `light_red_block` **尚未写入冻结 `S3_CONFIG`**；实盘按 OPT-094 与用户决定保留红灯日禁开防守规则（`S3_LIGHT_RED_BLOCK = True`，不再由 `S3_CONFIG` 派生），待后续单独走预注册重冻基线把 `"light_red_block": True` 正式写入 `S3_CONFIG` 对齐回测。
   ⚠️ `service/execution_gate.py`（ATTACK/WEAK_ATTACK/HOLD_ONLY/DEFEND）**不是** S-3 下单闸（仅 dashboard 展示，`dashboard.py:122`）。
 
 ### 0.2 卫星引擎（星港/双子星/星舰的进攻腿）
@@ -195,10 +196,10 @@
    若 Live 仍按 14:30 人工执行 = 相对冻结基线有量化跟踪误差（valid 窗 ~−12pt 量级），必须显式记账。
 2. **`docs/modules/trading-system.md` 已陈旧**（自称"重建手册"）：panic 3 vs 2、slippage 0.05 vs 0、mp20 vs mp10、缺 `neutral_block`/`entry_style`/D2/D3/national_team/circuit/Strong-ATR。按 `AGENTS.md` 规则应整篇迁 `archive/modules-legacy/`（本文件已在 §0.1/§1 覆盖现行）。
 3. **卫星 paper 账本缺失**：星舰"paper 20 笔前置"没有落账代码（`paper_trades` 无 satellite source）；`satellite_signals.py` 注释所称 paper 层 30bp 未落地。
-4. **对账副本漂移**：`reconciliation.py` 的 `S3_CONFIG` 缺 `entry_mode="next_open"`、HK `max_positions=20`（真值 10）——展示不受影响，但重建时勿抄它。
+4. **对账配置副本（fixed 2026-12-18）**：`reconciliation.py`、`rolling_oos_job.py`、`factor_live.py` 已改用 `service/strategy_config.py`；对账另修复为只读 S3/S3HK 且 `limit=None`（不再受默认 50 行限制）。若再出现第二份 S3_CONFIG，视为回归。
 5. **代码内未文档化的微观规则**：`pick_parking` 覆盖率门（≥3/4 且 ≥200 根）、NASDAQ alias 切换重置峰值、`entry_date ≥ 当日` 不计入 deployed（已补进 §0.1/§0.3，但只有本文件与代码）。
 6. **`execution_gate.py` 不是 S-3 闸**（见 §0.1 末）；`paper_s3.py:18` docstring 仍写"5% sleeve"（实际 10%）。
-7. **旧 Live 叙事残留**：`backtests/SUMMARY.md` 头部"实盘默认=机会双子星 v3.1 clip4"、`state-bucket-algo-2026-08-31.md` §3.0/§7.7、`pick-strong-track.md` §2.1——靠横幅纠偏，引用前先看日期。
+7. **旧 Live 叙事（部分已修）**：`state-bucket-algo-2026-08-31.md` §3.0/§7.7 及 `docs/archive/` 的历史档仍保留旧口径；`backtests/SUMMARY.md`、`pick-strong-track.md`、`todo.md`、`README.md` 顶部已于 2026-12-18 对齐。引用历史档前先看日期。
 8. **14:30 闸的样本口径（OPT-224，2026-09-17 修复）**：`bar_5min` 是**定向存储**（18:40 job 只拉当日缺口股 + paper 持仓），所以 14:30 现场面板的快照现在会落库（`live_1430`）供回放用；回放的 `_breadth_at_1430` 有覆盖率守门（<20% 当日票数 → 退全市场收盘广度），`derived_1500_marks` 补全市场 raw 15:00 mark。**不要**再让任何调用方采信薄样本闸（历史冻结窗与 09-10 及以前全市场覆盖不受影响，09-11..09-17 的 Timeline/holdout 行是回退口径）。
 
 ## §8 文档全丢时的重建路径
