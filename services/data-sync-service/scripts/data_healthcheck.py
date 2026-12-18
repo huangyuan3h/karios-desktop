@@ -70,6 +70,21 @@ def _now_sh() -> datetime:
     return datetime.now(UTC) + SHANGHAI_OFFSET
 
 
+def _freshness_cutoff() -> str:
+    """Latest session whose data should already exist at this time.
+
+    Before the 17:10 close sync, today's open session is not expected yet; use
+    yesterday's cutoff. After 17:10 a trading day *is* expected, so a missing
+    daily row fails (as it should). This keeps the 08:30 morning check from
+    reporting a false CRIT every trading day.
+    """
+    now = _now_sh()
+    cutoff = now.date()
+    if (now.hour, now.minute) < (17, 10):
+        cutoff -= timedelta(days=1)
+    return cutoff.isoformat()
+
+
 def _ok(msg: str) -> dict[str, Any]:
     return {"status": "ok", "severity": "OK", "message": msg}
 
@@ -147,7 +162,7 @@ def _latest_open_trading_day(cur: Any) -> str | None:
         WHERE exchange = 'SSE' AND is_open = 1 AND cal_date <= %s
         ORDER BY cal_date DESC LIMIT 1
         """,
-        (_now_sh().date(),),
+        (_freshness_cutoff(),),
     )
     row = cur.fetchone()
     return str(row[0]) if row else None

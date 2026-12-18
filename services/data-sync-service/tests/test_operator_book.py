@@ -219,6 +219,19 @@ def test_load_uses_the_close_chain_readers(monkeypatch: pytest.MonkeyPatch) -> N
             "parking_aligned": True,
         },
     )
+    # Freeze the post-14:30 schedule; otherwise this test depends on wall-clock
+    # time and fails before 14:30 when yesterday's panel is legitimately due.
+    monkeypatch.setattr(
+        ob,
+        "_schedule",
+        lambda today, sessions: {
+            "panelDue": True,
+            "poolDue": True,
+            "parkingDue": True,
+            "paperDue": True,
+            "previousClose": ob._previous_close(today, sessions),
+        },
+    )
     book = ob.load_operator_book(
         today="2026-12-10",
         sessions=SESSIONS,

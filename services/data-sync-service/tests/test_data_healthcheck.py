@@ -30,6 +30,14 @@ def test_healthcheck_exit_code_ranges() -> None:
     assert ns["_STATUS_RANK"] == {"ok": 0, "warn": 1, "fail": 2}
 
 
+def test_freshness_cutoff_uses_last_completed_session() -> None:
+    mod = _load_module()
+    mod._now_sh = lambda: datetime(2026, 12, 18, 8, 30)
+    assert mod._freshness_cutoff() == "2026-12-17"
+    mod._now_sh = lambda: datetime(2026, 12, 18, 17, 10)
+    assert mod._freshness_cutoff() == "2026-12-18"
+
+
 def _load_module():
     """Load the script as a real module (runpy returns a globals *copy*,
     so monkeypatching requires the live module object)."""
