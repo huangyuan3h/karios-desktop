@@ -58,16 +58,21 @@ def orders_from_adjustments(
             continue
         pct = _float(row.get("pct") if row.get("pct") is not None else row.get("positionPct"))
         price = _float(row.get("px") if row.get("px") is not None else row.get("price"))
-        orders.append(
-            {
-                "symbol": str(row.get("symbol") or ""),
-                "side": side,
-                "pct": pct,
-                "lots": _lots(pct, capital, price),
-                "deadline": str(row.get("executeHint") or "14:30"),
-                "reasonCode": _reason_code(row),
-            }
-        )
+        order: dict[str, Any] = {
+            "symbol": str(row.get("symbol") or ""),
+            "side": side,
+            "pct": pct,
+            "lots": _lots(pct, capital, price),
+            "deadline": str(row.get("executeHint") or "14:30"),
+            "reasonCode": _reason_code(row),
+        }
+        leg = str(row.get("leg") or "").strip()
+        if leg:
+            # New M30 legs carry their sleeve tag (+ raw price for display);
+            # legacy rows without `leg` keep the exact old order shape.
+            order["leg"] = leg
+            order["px"] = price
+        orders.append(order)
     return orders
 
 
@@ -185,6 +190,13 @@ def load_operator_book(
     payload: dict[str, Any] = {}
     if adjustments is None:
         adjustments, instructions_ok, payload = _homeport_adjustments(as_of)
+    if capital is None:
+        try:
+            from data_sync_service.api.portfolio_routes import resolve_total_assets
+
+            capital = resolve_total_assets(None)[0]
+        except Exception:  # noqa: BLE001 — sizing stays optional
+            capital = None
     if regime is None:
         regime = _regime(as_of)
     if chain is None:
@@ -605,7 +617,7 @@ def _protected_exit(order: dict[str, Any], row: dict[str, Any]) -> bool:
     """Trail and hard exits stay visible when the close chain is stale."""
     if order.get("side") != "SELL":
         return False
-    if order.get("reasonCode") in {"parking_trail_exit", "trail_watch"}:
+    if order.get("reasonCode") in {"parking_trail_exit", "trail_watch", "s3_exit"}:
         return True
     if row.get("mustAct") or row.get("pendingOpenSell") or row.get("trailExit"):
         return True
@@ -752,15 +764,34 @@ def _closed_sessions(today: str) -> tuple[str, list[str]]:
         return day.isoformat(), []
 
 
-def _homeport_adjustments(as_of: str) -> tuple[list[dict[str, Any]], bool, dict[str, Any]]:
+def _homeport_adjustments(
+    as_of: str,
+    *,
+    health: dict[str, Any] | None = None,
+    b3: dict[str, Any] | None = None,
+    prices: dict[str, float] | None = None,
+) -> tuple[list[dict[str, Any]], bool, dict[str, Any]]:
     try:
         from data_sync_service.service.daily_adjust import compose_daily_adjust
 
         payload = compose_daily_adjust("homeport", trade_date=as_of)
         if not isinstance(payload, dict):
             return [], False, {}
-        rows = payload.get("adjustments")
-        return [r for r in (rows or []) if isinstance(r, dict)], True, payload
+        rows = [r for r in (payload.get("adjustments") or []) if isinstance(r, dict)]
+        try:
+            from data_sync_service.service.m30_book import live_m30_adjustments
+
+            rows = live_m30_adjustments(
+                as_of,
+                harbor=rows,
+                health=health,
+                b3=b3,
+                prices=prices,
+            )
+            payload = {**payload, "adjustments": rows}
+        except Exception:  # noqa: BLE001 — extra legs fail open
+            pass
+        return rows, True, payload
     except Exception:  # noqa: BLE001
         return [], False, {}
 

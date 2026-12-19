@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from data_sync_service.main import app
+from data_sync_service.service import m30_book as mb
 from data_sync_service.service import operator_book as ob
 
 SESSIONS = ["2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"]
@@ -509,3 +510,197 @@ def test_paper_ledger_snapshot_takes_latest_of_activity_and_job(
         "ledgerDate": "2026-12-09",
         "jobDate": "2026-12-10",
     }
+
+
+def test_m30_defend_mode_harbor_and_b3_carry_pct_px_lots() -> None:
+    from data_sync_service.service.daily_adjust import _sleeve_lines
+
+    _, harbor = _sleeve_lines(
+        {
+            "action": "BUY",
+            "symbol": "ETF:513350",
+            "message": "闲置现金停车",
+            "idlePct": 30,
+            "parkPct": 30,
+            "executeHint": "次日开盘买入",
+            "pick": {"symbol": "ETF:513350", "close": 1.5},
+        }
+    )
+    assert harbor[0]["leg"] == "harbor_parking"
+    assert harbor[0]["pct"] == pytest.approx(30)
+    assert harbor[0]["px"] == pytest.approx(1.5)
+
+    health = {
+        "regime": "Weak",
+        "panicCooldown": {"active": True},
+        "circuitBlocked": True,
+        "holdings": [],
+        "s3Candidates": [{"symbol": "CN:600519", "name": "贵州茅台"}],
+    }
+    b3 = {
+        "ok": True,
+        "universe": [{"symbol": "510300.SH", "px": 4.0, "deltaPct": 8.0}],
+        "trades": [{"symbol": "510300.SH", "side": "BUY", "deltaPct": 8.0}],
+    }
+    rows = mb.live_m30_adjustments(
+        "2026-12-10",
+        harbor=harbor,
+        health=health,
+        b3=b3,
+        prices={},
+    )
+    orders = ob.orders_from_adjustments(rows, capital=100_000)
+    assert all(o["side"] == "BUY" for o in orders)
+    assert not any(o.get("leg") == "s3_stock" for o in orders)
+    by_symbol = {o["symbol"]: o for o in orders}
+    park = by_symbol["ETF:513350"]
+    assert park["leg"] == "harbor_parking"
+    assert park["pct"] == pytest.approx(30)
+    assert park["px"] == pytest.approx(1.5)
+    assert park["lots"] == 20_000
+    bond = by_symbol["ETF:510300"]
+    assert bond["leg"] == "b3_bond"
+    assert bond["pct"] == pytest.approx(2.4)
+    assert bond["px"] == pytest.approx(4.0)
+    assert bond["lots"] == 600
+
+
+def test_s3_exit_and_candidate_entry_become_stock_leg_orders() -> None:
+    health = {
+        "regime": "Strong",
+        "panicCooldown": {"active": False},
+        "circuitBlocked": False,
+        "holdings": [
+            {
+                "symbol": "CN:300628",
+                "positionPct": 8.0,
+                "lastClose": 40.0,
+                "action": "EXIT",
+                "reason": "trailing_stop（峰值回撤9.0%）",
+            },
+            {
+                "symbol": "CN:600519",
+                "positionPct": 7.0,
+                "lastClose": 1500.0,
+                "action": "HOLD",
+            },
+        ],
+        "s3Candidates": [{"symbol": "CN:600111", "ts_code": "600111.SH", "name": "北方稀土"}],
+    }
+    rows = mb.live_m30_adjustments(
+        "2026-12-10",
+        harbor=[],
+        health=health,
+        b3={"ok": True, "universe": [], "trades": []},
+        prices={"300628.SZ": 20.0, "600111.SH": 10.0},
+    )
+    orders = ob.orders_from_adjustments(rows, capital=100_000)
+    assert [o["side"] for o in orders] == ["SELL", "BUY"]
+    sell, buy = orders
+    assert sell["symbol"] == "CN:300628"
+    assert sell["leg"] == "s3_stock"
+    assert sell["pct"] == pytest.approx(8.0)
+    assert sell["px"] == pytest.approx(20.0)
+    assert sell["lots"] == 400
+    assert sell["reasonCode"] == "s3_exit"
+    assert buy["symbol"] == "CN:600111"
+    assert buy["leg"] == "s3_stock"
+    assert buy["pct"] == pytest.approx(7.0)
+    assert buy["px"] == pytest.approx(10.0)
+    assert buy["lots"] == 700
+    assert buy["reasonCode"] == "s3_entry"
+
+
+def test_b3_rebalance_scales_leg_pct_and_suppresses_dust() -> None:
+    b3 = {
+        "ok": True,
+        "universe": [
+            {"symbol": "510300.SH", "px": 4.0, "deltaPct": 10.0},
+            {"symbol": "510500.SH", "px": 5.0, "deltaPct": 1.0},
+        ],
+        "trades": [
+            {"symbol": "510300.SH", "side": "BUY", "deltaPct": 10.0},
+            {"symbol": "510500.SH", "side": "BUY", "deltaPct": 1.0},
+        ],
+    }
+    rows = mb.b3_adjustments(b3)
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "ETF:510300"
+    assert rows[0]["side"] == "BUY"
+    assert rows[0]["leg"] == "b3_bond"
+    assert rows[0]["pct"] == pytest.approx(3.0)
+    assert rows[0]["px"] == pytest.approx(4.0)
+    assert rows[0]["reasonCode"] == "b3_rebalance"
+    orders = ob.orders_from_adjustments(rows, capital=100_000)
+    assert orders[0]["lots"] == 700
+
+
+def test_orders_from_adjustments_copies_leg_and_keeps_legacy_shape() -> None:
+    with_leg = ob.orders_from_adjustments(
+        [
+            {
+                "symbol": "CN:600519",
+                "side": "BUY",
+                "pct": 7,
+                "px": 10,
+                "leg": "s3_stock",
+                "reasonCode": "s3_entry",
+            }
+        ],
+        capital=100_000,
+    )
+    assert with_leg[0]["leg"] == "s3_stock"
+    assert with_leg[0]["px"] == pytest.approx(10.0)
+    assert with_leg[0]["lots"] == 700
+    legacy = ob.orders_from_adjustments(
+        [{"symbol": "ETF:511260", "side": "SELL", "px": 135.9}], capital=100_000
+    )
+    assert "leg" not in legacy[0]
+    assert "px" not in legacy[0]
+
+
+def test_load_operator_book_uses_resolved_capital_for_lots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "data_sync_service.api.settings_routes.selected_strategy_mode",
+        lambda: "homeport",
+    )
+    monkeypatch.setattr(
+        "data_sync_service.api.portfolio_routes.resolve_total_assets",
+        lambda explicit: (100_000.0, "env"),
+    )
+    harbor = [
+        {
+            "symbol": "ETF:513350",
+            "side": "BUY",
+            "pct": 30,
+            "px": 2.0,
+            "leg": "harbor_parking",
+            "reason": "闲置现金停车",
+            "executeHint": "次日开盘买入",
+        }
+    ]
+
+    def _compose(mode: str, **kwargs: Any) -> dict[str, Any]:
+        return {"adjustments": harbor}
+
+    monkeypatch.setattr("data_sync_service.service.daily_adjust.compose_daily_adjust", _compose)
+    monkeypatch.setattr(
+        "data_sync_service.service.m30_book.live_m30_adjustments",
+        lambda day, **kwargs: kwargs.get("harbor") or [],
+    )
+    book = ob.load_operator_book(
+        today="2026-12-10",
+        sessions=SESSIONS,
+        paper_rows=_paper("2026-12-10"),
+        choice_rows=CHOICE,
+        regime=REGIME,
+        chain={
+            "panel": {"date": "2026-12-10", "coverage": 1.0},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+        },
+    )
+    assert book["orders"][0]["lots"] == 15_000
+    assert book["orders"][0]["leg"] == "harbor_parking"

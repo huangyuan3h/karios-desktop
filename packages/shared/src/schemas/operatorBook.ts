@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+/** M30 book leg owning one order (legacy payloads omit it). */
+export const OperatorBookLegSchema = z.enum(['harbor_parking', 's3_stock', 'b3_bond']);
+export type OperatorBookLeg = z.infer<typeof OperatorBookLegSchema>;
+
 /** One homeport M30 instruction. Stale books keep the row and may withhold it. */
 export const OperatorBookOrderSchema = z.object({
   symbol: z.string(),
@@ -8,6 +12,9 @@ export const OperatorBookOrderSchema = z.object({
   lots: z.number().int().nullable(),
   deadline: z.string(),
   reasonCode: z.string(),
+  leg: OperatorBookLegSchema.optional(),
+  /** Tradable raw close used for lot sizing/display (optional). */
+  px: z.number().nullable().optional(),
 });
 export type OperatorBookOrder = z.infer<typeof OperatorBookOrderSchema>;
 
