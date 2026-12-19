@@ -76,6 +76,11 @@ def run() -> None:
             insert_record(JOB_ID, success=True, error_message=str(result.get("skipReason")))
         else:
             insert_record(JOB_ID, success=True, last_ts_code=str(result.get("runId") or ""))
+            from data_sync_service.scheduler.watchlist_automation_job import (
+                trigger_paper_s3_intake_if_needed,
+            )
+
+            trigger_paper_s3_intake_if_needed(result, skipped=False)
         logger.info("watchlist retry done for %s: skipped=%s", day, result.get("skipped"))
     except Exception as exc:  # noqa: BLE001
         insert_record(JOB_ID, success=False, error_message=str(exc)[:500])

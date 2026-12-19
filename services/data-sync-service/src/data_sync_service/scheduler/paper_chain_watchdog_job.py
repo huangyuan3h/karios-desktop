@@ -58,6 +58,9 @@ def _run_ok(job: str) -> bool:
     source of truth (2026-09-17 fix).
     """
     if job == "paper_s3_intake":
+        # Intake is only valid after today's pool automation actually applied.
+        if not _run_ok("watchlist_automation"):
+            return False
         for m in ("CN", "HK"):
             rec = get_today_run(f"{job}_{m}")
             if not (rec or {}).get("success"):
@@ -75,8 +78,9 @@ def _run_ok(job: str) -> bool:
 
             return automation_applied_on(_cn_today())
         except Exception:  # noqa: BLE001
-            rec = get_today_run(job)
-            return bool((rec or {}).get("success"))
+            # A skipped run also records success=True; on a reader error treat
+            # the pool as missing so the watchdog self-heals (idempotent).
+            return False
     rec = get_today_run(job)
     return bool((rec or {}).get("success"))
 
@@ -89,10 +93,9 @@ def _self_heal(job: str, day: str) -> bool:
 
             run_watchlist_automation()
         elif job == "paper_s3_intake":
-            from data_sync_service.service.paper_s3 import run_intake_s3
+            from data_sync_service.scheduler import paper_s3_intake_job
 
-            for market in ("CN", "HK"):
-                run_intake_s3(trade_date=day, market=market)
+            paper_s3_intake_job.run()
         elif job == "paper_trading_update":
             from data_sync_service.service.paper_trading import run_update
 

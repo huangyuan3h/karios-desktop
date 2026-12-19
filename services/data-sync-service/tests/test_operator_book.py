@@ -369,3 +369,75 @@ def test_operator_book_route_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     assert body["health"]["paperLog"]["date"] == "2026-12-10"
     assert body["scoreboard"]["regimeTarget"]["target"] == "starport"
     assert "side" not in body["scoreboard"]["regimeTarget"]
+
+
+SCOREBOARD_SESSIONS = ["2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"]
+
+
+def _scoreboard_book(paper_day: str, choice_day: str | None) -> dict[str, Any]:
+    choice_rows = (
+        []
+        if choice_day is None
+        else [
+            {
+                "date": choice_day,
+                "live_nav": "1.050",
+                "m30_follow_nav": "1.040",
+                "two_state_nav": "0.990",
+                "harbor_nav": "0.980",
+                "h2a25_nav": "0.960",
+            }
+        ]
+    )
+    return ob.build_operator_book(
+        today="2026-12-18",
+        as_of="2026-12-18",
+        sessions=SCOREBOARD_SESSIONS,
+        paper_rows=_paper(paper_day),
+        choice_rows=choice_rows,
+        adjustments=HOMEPORT,
+        regime=REGIME,
+    )
+
+
+def test_fresh_choice_paper_log_is_not_stale() -> None:
+    book = _scoreboard_book("2026-12-18", "2026-12-18")
+    assert book["fresh"] is True
+    assert book["scoreboardAsOf"] == "2026-12-18"
+    assert book["scoreboardStale"] is False
+    assert book["scoreboard"]["asOf"] == "2026-12-18"
+    assert book["scoreboard"]["stale"] is False
+    assert book["scoreboard"]["live"]["date"] == "2026-12-18"
+    assert book["scoreboard"]["harbor"]["date"] == "2026-12-18"
+    assert book["health"]["scoreboard"]["ok"] is True
+    assert book["health"]["scoreboard"]["stale"] is False
+    assert book["health"]["warnings"] == []
+    assert book["warnings"] == []
+
+
+def test_stale_choice_paper_log_is_surfaced_even_when_book_fresh() -> None:
+    book = _scoreboard_book("2026-12-18", "2026-12-09")
+    assert book["fresh"] is True
+    assert book["scoreboardAsOf"] == "2026-12-09"
+    assert book["scoreboardStale"] is True
+    assert book["scoreboard"]["asOf"] == "2026-12-09"
+    assert book["scoreboard"]["stale"] is True
+    assert book["scoreboard"]["live"]["date"] == "2026-12-09"
+    assert book["scoreboard"]["harbor"]["date"] == "2026-12-09"
+    assert book["health"]["scoreboard"]["ok"] is False
+    assert book["health"]["scoreboard"]["stale"] is True
+    assert book["health"]["scoreboard"]["date"] == "2026-12-09"
+    assert book["health"]["scoreboard"]["expectedDate"] == "2026-12-18"
+    assert book["health"]["paperLog"]["ok"] is True
+    assert any("choice_paper_log" in w and "落后" in w for w in book["health"]["warnings"])
+    assert any("choice_paper_log" in w for w in book["warnings"])
+
+
+def test_missing_choice_paper_log_is_marked_stale() -> None:
+    book = _scoreboard_book("2026-12-18", None)
+    assert book["scoreboardAsOf"] is None
+    assert book["scoreboardStale"] is True
+    assert book["scoreboard"]["asOf"] is None
+    assert book["scoreboard"]["stale"] is True
+    assert book["health"]["scoreboard"]["ok"] is False
+    assert book["health"]["scoreboard"]["stale"] is True

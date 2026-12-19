@@ -92,17 +92,21 @@ def build_operator_book(
     panel dated on the previous close is healthy. ``chain`` omitted means the
     panel, pool and parking mirror are treated as healthy.
     """
-    paper = paper_rows[-1] if paper_rows else {}
-    choice = choice_rows[-1] if choice_rows else {}
+    paper = _latest_row(paper_rows)
+    choice = _latest_row(choice_rows)
     day = as_of[:10]
     log_date = str(paper.get("date") or "")[:10] or None
+    choice_date = str(choice.get("date") or "")[:10] or None
     facts = chain if chain is not None else _healthy_chain(day)
     health = assess_close_chain(
         as_of=day,
         sessions=sessions,
         paper_date=log_date,
+        choice_date=choice_date,
         chain=facts,
     )
+    scoreboard_stale = bool((health.get("scoreboard") or {}).get("stale"))
+    warnings = list(health.get("warnings") or [])
     reason = _first_health_failure(health)
     fresh = bool(instructions_ok and sessions and not reason)
     orders, protected_flags = _tagged_orders(adjustments, capital)
@@ -134,7 +138,16 @@ def build_operator_book(
         "orders": orders,
         "executable": executable,
         "withheld": {"reason": withhold_reason, "orders": withheld_orders},
-        "scoreboard": _scoreboard(paper, choice, regime),
+        "scoreboard": _scoreboard(
+            paper,
+            choice,
+            regime,
+            choice_date=choice_date,
+            stale=scoreboard_stale,
+        ),
+        "scoreboardAsOf": choice_date,
+        "scoreboardStale": scoreboard_stale,
+        "warnings": warnings,
         "nextReview": next_review(today),
         "health": health,
         "context": context if context is not None else _default_context(),
@@ -203,12 +216,15 @@ def assess_close_chain(
     sessions: list[str],
     paper_date: str | None,
     chain: dict[str, Any],
+    choice_date: str | None = None,
 ) -> dict[str, Any]:
-    """Fill the four close-chain checks.
+    """Fill the close-chain checks plus the scoreboard staleness check.
 
     Before each job's clock, yesterday's artifact is healthy. A skipped pool
     run is a failure even before 17:30. Coverage still uses
-    ``MIN_BREADTH_COVERAGE``.
+    ``MIN_BREADTH_COVERAGE``. The scoreboard check is a warning signal and
+    never hides/protects orders: order freshness stays driven by the four
+    close-chain checks.
     """
     from data_sync_service.service.state_bucket_track import MIN_BREADTH_COVERAGE
 
@@ -216,7 +232,10 @@ def assess_close_chain(
     previous = str(schedule.get("previousClose") or "")[:10] or _previous_close(as_of, sessions)
     panel = chain.get("panel") if isinstance(chain.get("panel"), dict) else None
     pool = chain.get("pool") if isinstance(chain.get("pool"), dict) else None
-    return {
+    expected_paper = as_of if schedule.get("paperDue", True) else previous
+    scoreboard_ref = max([d for d in (paper_date, expected_paper) if d], default=None)
+    scoreboard = _scoreboard_check(choice_date, scoreboard_ref)
+    health = {
         "panel1430": _panel_check(
             as_of,
             panel,
@@ -234,9 +253,12 @@ def assess_close_chain(
             sessions
             if schedule.get("paperDue", True)
             else [session for session in sessions if session <= previous],
-            as_of if schedule.get("paperDue", True) else previous,
+            expected_paper,
         ),
+        "scoreboard": scoreboard,
     }
+    health["warnings"] = [] if scoreboard.get("ok") else [str(scoreboard.get("detail"))]
+    return health
 
 
 def read_close_chain(as_of: str) -> dict[str, Any]:
@@ -345,6 +367,50 @@ def _paper_check(paper_date: str | None, sessions: list[str], as_of: str) -> dic
             "date": paper_date,
         }
     return {"ok": True, "detail": f"paper_log 最后 {paper_date}", "date": paper_date}
+
+
+def _scoreboard_check(choice_date: str | None, reference: str | None) -> dict[str, Any]:
+    """Staleness check for choice_paper_log (the live/harbor scoreboard)."""
+    ref = str(reference)[:10] if reference else None
+    if not choice_date:
+        stale = bool(ref)
+        detail = f"choice_paper_log 没有记录（期望 {ref}）" if ref else "choice_paper_log 没有记录"
+        return {
+            "ok": not stale,
+            "detail": detail,
+            "date": None,
+            "expectedDate": ref,
+            "stale": stale,
+        }
+    stale = bool(ref and choice_date < ref)
+    if stale:
+        return {
+            "ok": False,
+            "detail": f"choice_paper_log 落后（scoreboard {choice_date}，期望 {ref}）",
+            "date": choice_date,
+            "expectedDate": ref,
+            "stale": True,
+        }
+    return {
+        "ok": True,
+        "detail": f"choice_paper_log 最后 {choice_date}",
+        "date": choice_date,
+        "expectedDate": ref,
+        "stale": False,
+    }
+
+
+def _latest_row(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    latest: dict[str, Any] = {}
+    latest_date = ""
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_date = str(row.get("date") or "")[:10]
+        if row_date >= latest_date:
+            latest = row
+            latest_date = row_date
+    return latest
 
 
 def _panel_snapshot() -> dict[str, Any] | None:
@@ -590,9 +656,13 @@ def _scoreboard(
     paper: dict[str, Any],
     choice: dict[str, Any],
     regime: dict[str, Any] | None,
+    *,
+    choice_date: str | None = None,
+    stale: bool = False,
 ) -> dict[str, Any]:
     paper_date = str(paper.get("date") or "")[:10] or None
-    choice_date = str(choice.get("date") or "")[:10] or None
+    if choice_date is None:
+        choice_date = str(choice.get("date") or "")[:10] or None
     regime = regime or {}
     return {
         "live": _point(choice, "live_nav", choice_date),
@@ -617,6 +687,8 @@ def _scoreboard(
             "state": regime.get("state"),
             "label": regime.get("targetLabel"),
         },
+        "asOf": choice_date,
+        "stale": stale,
     }
 
 
