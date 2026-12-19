@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useDashboardAutoSync } from '@/hooks/useDashboardAutoSync';
+import { DASHBOARD_WINDOW_RECHECK_MS, useDashboardAutoSync } from '@/hooks/useDashboardAutoSync';
 import {
   DASHBOARD_AUTO_SYNC_AFTER_HOURS_MS,
   DASHBOARD_AUTO_SYNC_TRADING_MS,
@@ -106,6 +106,42 @@ describe('useDashboardAutoSync', () => {
       vi.advanceTimersByTime(DASHBOARD_AUTO_SYNC_AFTER_HOURS_MS - DASHBOARD_AUTO_SYNC_TRADING_MS);
     });
     expect(onSync).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts syncing when the window opens after mount without a reload', async () => {
+    vi.mocked(isShanghaiSyncWindow).mockReturnValue(false);
+    const onSync = vi.fn().mockResolvedValue({ ok: true });
+    renderHook(() => useDashboardAutoSync({ onSync, busy: false }));
+
+    await act(async () => {
+      vi.advanceTimersByTime(DASHBOARD_WINDOW_RECHECK_MS);
+    });
+    expect(onSync).not.toHaveBeenCalled();
+
+    // 09:30 / 17:30 window opens while the tab stays mounted.
+    vi.mocked(isShanghaiSyncWindow).mockReturnValue(true);
+    await act(async () => {
+      vi.advanceTimersByTime(DASHBOARD_WINDOW_RECHECK_MS);
+      vi.advanceTimersByTime(2000);
+    });
+    expect(onSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops syncing when the window closes', async () => {
+    const onSync = vi.fn().mockResolvedValue({ ok: true });
+    renderHook(() => useDashboardAutoSync({ onSync, busy: false }));
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(onSync).toHaveBeenCalledTimes(1);
+
+    vi.mocked(isShanghaiSyncWindow).mockReturnValue(false);
+    await act(async () => {
+      vi.advanceTimersByTime(DASHBOARD_WINDOW_RECHECK_MS);
+      vi.advanceTimersByTime(DASHBOARD_AUTO_SYNC_TRADING_MS * 2);
+    });
+    expect(onSync).toHaveBeenCalledTimes(1);
   });
 
   it('cleans up timers on unmount', async () => {

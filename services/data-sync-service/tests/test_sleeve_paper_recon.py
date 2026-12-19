@@ -14,6 +14,7 @@ import pytest
 
 import data_sync_service.service.trading_brief as tb
 from data_sync_service.service.sleeve_paper_recon import (
+    _paper_snapshot,
     _pre_decision_holdings,
     sleeve_paper_recon,
 )
@@ -73,6 +74,22 @@ def _run_recon(
         patch(f"{_RECON}._user_core_trades", return_value=user_rows or []),
     ):
         return sleeve_paper_recon(day=DAY)
+
+
+def test_paper_snapshot_requests_full_book() -> None:
+    calls: list[dict] = []
+
+    def _fake_list(**kwargs):
+        calls.append(kwargs)
+        return []
+
+    with patch(f"{_RECON}.list_paper_trades", side_effect=_fake_list):
+        snapshot = _paper_snapshot()
+    assert snapshot == ([], [])
+    assert calls == [
+        {"status": "open", "limit": 2000},
+        {"status": "closed", "limit": 2000},
+    ]
 
 
 def test_pre_decision_holdings_excludes_todays_decision_rows() -> None:

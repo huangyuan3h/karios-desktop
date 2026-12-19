@@ -92,6 +92,26 @@ def _is_parking_symbol(symbol: str) -> bool:
     return multi_key_for_symbol(symbol) is not None
 
 
+def _pending_next_open_on(row: dict, day: str) -> bool:
+    """True when a next_open trade was signalled on/before ``day`` but fills later.
+
+    Paper rows book ``entryDate = signalDate + 1 session`` (T+1 open). On the
+    signal day close the backtest snapshot already holds the leg, while the
+    paper row's entryDate is still in the future — without this alignment the
+    weekly recon flags a false ``missing`` on every entry signal day.
+    """
+    snap = row.get("signalSnapshot") or row.get("signal_snapshot") or {}
+    if not isinstance(snap, dict):
+        return False
+    if str(snap.get("entryMode") or "") != "next_open":
+        return False
+    sig_day = str(snap.get("signalDate") or "")[:10]
+    if not sig_day or sig_day > day:
+        return False
+    entry = _entry(row)
+    return bool(entry) and entry[:10] > day
+
+
 def _paper_holdings_on(day: str) -> dict[str, dict]:
     """symbol -> row for paper trades open on `day` (S-3 stock legs only).
 
@@ -120,13 +140,14 @@ def _paper_holdings_on(day: str) -> dict[str, dict]:
             continue
         if _is_parking_symbol(sym):
             continue
-        if row.get("status") == "open" and _entry(row) <= day:
+        entry = _entry(row)
+        held = entry[:10] <= day or _pending_next_open_on(row, day)
+        if not held:
+            continue
+        close_date = row.get("closeDate") or row.get("close_date")
+        if row.get("status") == "open":
             out[sym] = row
-        elif (
-            row.get("status") == "closed"
-            and _entry(row) <= day
-            and (not row.get("closeDate") or str(row.get("closeDate")) > day)
-        ):
+        elif row.get("status") == "closed" and (not close_date or str(close_date)[:10] > day):
             out[sym] = row
     return out
 

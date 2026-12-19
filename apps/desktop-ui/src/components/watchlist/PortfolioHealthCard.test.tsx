@@ -10,9 +10,21 @@ const { fetchPortfolioHealth } = vi.hoisted(() => ({
 }));
 const operatorBookMock = vi.hoisted(() => ({
   useOperatorBookQuery: vi.fn(() => ({
-    data: undefined as { fresh: boolean; idleReason: string | null } | undefined,
+    data: undefined as
+      | {
+          fresh: boolean;
+          idleReason: string | null;
+          scoreboardStale?: boolean;
+          scoreboardAsOf?: string | null;
+          warnings?: string[];
+          scoreboard?: { asOf?: string | null; stale?: boolean };
+          health?: { warnings?: string[] };
+        }
+      | undefined,
     isError: false,
     isFetching: false,
+    isLoading: false,
+    error: null as unknown,
   })),
 }));
 vi.mock('@/lib/queries/agent', async () => {
@@ -145,9 +157,11 @@ function renderCard(props: ComponentProps<typeof PortfolioHealthCard> = {}) {
 beforeEach(() => {
   fetchPortfolioHealth.mockReset();
   operatorBookMock.useOperatorBookQuery.mockReturnValue({
-    data: undefined,
+    data: { fresh: true, idleReason: null, scoreboardStale: false, warnings: [] },
     isError: false,
     isFetching: false,
+    isLoading: false,
+    error: null,
   });
   backtestMock.b3State = B3_OK;
   accountMock.capital = 1_000_000;
@@ -506,6 +520,54 @@ describe('PortfolioHealthCard M30 ops (homeport)', () => {
     },
   };
 
+  it('surfaces scoreboard staleness and operator-book warnings', async () => {
+    operatorBookMock.useOperatorBookQuery.mockReturnValue({
+      data: {
+        fresh: true,
+        idleReason: null,
+        scoreboardStale: true,
+        scoreboardAsOf: '2026-12-09',
+        warnings: ['choice_paper_log 落后（scoreboard 2026-12-09，期望 2026-12-18）'],
+      },
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      error: null,
+    });
+    fetchPortfolioHealth.mockResolvedValue({ ...ROTATE_HEALTH } as never);
+    renderCard({ mode: 'homeport' });
+    expect(await screen.findByTestId('ops-scoreboard-stale')).toHaveTextContent('2026-12-09');
+    expect(screen.getByTestId('ops-book-warning')).toHaveTextContent('choice_paper_log 落后');
+  });
+
+  it('does not treat an operator-book query failure as healthy', async () => {
+    operatorBookMock.useOperatorBookQuery.mockReturnValue({
+      data: undefined,
+      isError: true,
+      isFetching: false,
+      isLoading: false,
+      error: new Error('502 Bad Gateway'),
+    });
+    fetchPortfolioHealth.mockResolvedValue({ ...ROTATE_HEALTH } as never);
+    renderCard({ mode: 'homeport' });
+    expect(await screen.findByTestId('ops-book-error')).toHaveTextContent('操作清单加载失败');
+    expect(screen.getByTestId('ops-book-error')).toHaveTextContent('502 Bad Gateway');
+    expect(screen.getByTestId('ops-conclusion').textContent).toContain('操作清单加载失败');
+  });
+
+  it('does not treat a missing operator-book payload as healthy', async () => {
+    operatorBookMock.useOperatorBookQuery.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      error: null,
+    });
+    fetchPortfolioHealth.mockResolvedValue({ ...ROTATE_HEALTH } as never);
+    renderCard({ mode: 'homeport' });
+    expect(await screen.findByTestId('ops-book-error')).toHaveTextContent('操作清单不可用');
+  });
+
   it('keeps the checklist visible when the close chain is stale', async () => {
     operatorBookMock.useOperatorBookQuery.mockReturnValue({
       data: {
@@ -514,6 +576,8 @@ describe('PortfolioHealthCard M30 ops (homeport)', () => {
       },
       isError: false,
       isFetching: false,
+      isLoading: false,
+      error: null,
     });
     fetchPortfolioHealth.mockResolvedValue({ ...ROTATE_HEALTH } as never);
     renderCard({ mode: 'homeport' });

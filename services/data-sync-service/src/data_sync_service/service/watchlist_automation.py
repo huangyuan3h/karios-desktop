@@ -884,6 +884,36 @@ def _precheck(*, force: bool) -> tuple[bool, str | None]:
     return False, None
 
 
+def _hk_score_symbols(registry: list[dict[str, Any]] | None = None) -> list[str]:
+    """HK score universe: vol-top-N proxy ∪ registry HK symbols."""
+    reg = list_registry() if registry is None else registry
+    hk_symbols = list_hk_universe_symbols(500)
+    for row in reg:
+        sym = str(row.get("symbol") or "").upper()
+        if sym.startswith("HK:") and sym not in hk_symbols:
+            hk_symbols.append(sym)
+    return hk_symbols
+
+
+def refresh_hk_scores(*, trigger: str = "hk_daily_catchup") -> dict[str, Any]:
+    """Lightweight HK-only close-basis score refresh after HK bars land."""
+    try:
+        hk_symbols = _hk_score_symbols()
+        if not hk_symbols:
+            return {"ok": True, "updated": 0, "tradeDate": None, "trigger": trigger}
+        hk_td, hk_count, _rows = record_score_snapshots(hk_symbols)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("refresh_hk_scores failed: %s", exc)
+        return {"ok": False, "error": str(exc), "trigger": trigger}
+    return {
+        "ok": True,
+        "updated": int(hk_count or 0),
+        "tradeDate": hk_td,
+        "symbols": len(hk_symbols),
+        "trigger": trigger,
+    }
+
+
 def _score_universe_symbols() -> tuple[list[str], list[str], list[dict[str, Any]]]:
     """CN + HK score universes shared by the EOD (17:30) and intraday passes.
 
@@ -918,11 +948,7 @@ def _score_universe_symbols() -> tuple[list[str], list[str], list[dict[str, Any]
         if s and s not in seen:
             seen.add(s)
             merged.append(s)
-    hk_symbols = list_hk_universe_symbols(500)
-    for row in registry:
-        sym = str(row.get("symbol") or "").upper()
-        if sym.startswith("HK:") and sym not in hk_symbols:
-            hk_symbols.append(sym)
+    hk_symbols = _hk_score_symbols(registry)
     return merged, hk_symbols, registry
 
 

@@ -20,6 +20,9 @@ def _no_real_job_records(monkeypatch: pytest.MonkeyPatch):
         "data_sync_service.scheduler._job_guard.insert_record",
         lambda *a, **k: None,
     )
+    from data_sync_service.scheduler import hk_daily_job
+
+    monkeypatch.setattr(hk_daily_job, "_trigger_hk_catchup", lambda result: None)
 
 
 MODULES = {
@@ -124,9 +127,11 @@ class TestCreateScheduler:
         class FakeScheduler:
             def __init__(self, **kwargs) -> None:  # noqa: ANN003
                 self.jobs: list[tuple] = []
+                self.job_kwargs: dict[str, dict] = {}
 
-            def add_job(self, func, trigger, id=None, replace_existing=False) -> None:  # noqa: A002, ANN001
+            def add_job(self, func, trigger, id=None, replace_existing=False, **kwargs) -> None:  # noqa: A002, ANN001
                 self.jobs.append((func, trigger, id, replace_existing))
+                self.job_kwargs[id] = kwargs
 
         monkeypatch.setattr(scheduler_pkg, "BackgroundScheduler", FakeScheduler)
         sched = scheduler_pkg.create_scheduler()
@@ -204,9 +209,11 @@ class TestCreateScheduler:
         class FakeScheduler:
             def __init__(self, **kwargs) -> None:  # noqa: ANN003
                 self.jobs: list[tuple] = []
+                self.job_kwargs: dict[str, dict] = {}
 
-            def add_job(self, func, trigger, id=None, replace_existing=False) -> None:  # noqa: A002, ANN001
+            def add_job(self, func, trigger, id=None, replace_existing=False, **kwargs) -> None:  # noqa: A002, ANN001
                 self.jobs.append((func, trigger, id, replace_existing))
+                self.job_kwargs[id] = kwargs
 
         monkeypatch.setattr(scheduler_pkg, "BackgroundScheduler", FakeScheduler)
         sched = scheduler_pkg.create_scheduler()
@@ -218,6 +225,37 @@ class TestCreateScheduler:
                 assert isinstance(trigger, DateTrigger)
                 continue
             assert isinstance(trigger, (CronTrigger, IntervalTrigger))
+
+    def test_intraday_jobs_have_short_misfire_grace_time(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class FakeScheduler:
+            def __init__(self, **kwargs) -> None:  # noqa: ANN003
+                self.jobs: list[tuple] = []
+                self.job_kwargs: dict[str, dict] = {}
+
+            def add_job(self, func, trigger, id=None, replace_existing=False, **kwargs) -> None:  # noqa: A002, ANN001
+                self.jobs.append((func, trigger, id, replace_existing))
+                self.job_kwargs[id] = kwargs
+
+        monkeypatch.setattr(scheduler_pkg, "BackgroundScheduler", FakeScheduler)
+        sched = scheduler_pkg.create_scheduler()
+        assert (
+            sched.job_kwargs["satellite_live_panel"]["misfire_grace_time"]
+            == scheduler_pkg.INTRADAY_MISFIRE_GRACE_SECONDS
+            == 15 * 60
+        )
+        for jid in (
+            "satellite_live_panel",
+            "intraday_alarm",
+            "intraday_score",
+            "trading_brief_open",
+            "trading_brief_midday",
+            "trading_brief_action",
+        ):
+            assert sched.job_kwargs[jid]["misfire_grace_time"] == 15 * 60, jid
+        # Long-running EOD jobs still inherit the 12h global default.
+        assert "misfire_grace_time" not in sched.job_kwargs["close_sync"]
 
 
 class TestStockBasicJob:
@@ -592,6 +630,12 @@ class TestDecisionJobs:
 
 
 class TestPaperTradingJobs:
+    @staticmethod
+    def _allow_update_gate(monkeypatch: pytest.MonkeyPatch, job, mod_name: str) -> None:
+        if mod_name == "paper_trading_update_job":
+            monkeypatch.setattr(job, "is_non_trading_day", lambda _d: False)
+            monkeypatch.setattr(job, "_close_sync_ready", lambda: True)
+
     @pytest.mark.parametrize(
         ("mod_name", "svc", "record_id"),
         [
@@ -603,6 +647,7 @@ class TestPaperTradingJobs:
         self, monkeypatch: pytest.MonkeyPatch, mod_name: str, svc: str, record_id: str
     ) -> None:
         job = import_module(f"data_sync_service.scheduler.{mod_name}")
+        self._allow_update_gate(monkeypatch, job, mod_name)
         monkeypatch.setattr(
             job, svc, lambda **kw: {"inserted": 3, "skipped": 1, "skippedReasons": {}}
         )
@@ -628,6 +673,7 @@ class TestPaperTradingJobs:
         self, monkeypatch: pytest.MonkeyPatch, mod_name: str, svc: str, record_id: str
     ) -> None:
         job = import_module(f"data_sync_service.scheduler.{mod_name}")
+        self._allow_update_gate(monkeypatch, job, mod_name)
         monkeypatch.setattr(job, svc, lambda **kw: {"error": "partial"})
         records = []
         monkeypatch.setattr(
@@ -651,6 +697,7 @@ class TestPaperTradingJobs:
         self, monkeypatch: pytest.MonkeyPatch, mod_name: str, svc: str, record_id: str
     ) -> None:
         job = import_module(f"data_sync_service.scheduler.{mod_name}")
+        self._allow_update_gate(monkeypatch, job, mod_name)
         monkeypatch.setattr(job, svc, lambda **kw: (_ for _ in ()).throw(RuntimeError("crash")))
         records = []
         monkeypatch.setattr(
@@ -662,6 +709,85 @@ class TestPaperTradingJobs:
         )
         job.run()
         assert records == [(record_id, False, "crash")]
+
+    def test_update_skips_non_trading_day(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from datetime import date
+
+        job = import_module("data_sync_service.scheduler.paper_trading_update_job")
+        monkeypatch.setattr(job, "shanghai_today", lambda: date(2026, 10, 1))
+        monkeypatch.setattr(job, "is_non_trading_day", lambda _d: True)
+        recorded: list = []
+        monkeypatch.setattr(
+            job,
+            "insert_record",
+            lambda jt, success, last_ts_code=None, error_message=None: recorded.append(
+                (jt, success, error_message)
+            ),
+        )
+        called: list = []
+        monkeypatch.setattr(job, "run_update", lambda **kw: called.append(kw) or {})
+        job.run()
+        assert called == []
+        assert recorded == [(job.JOB_ID, True, job.SKIP_NOT_TRADING_DAY)]
+
+    def test_update_skips_when_close_sync_not_ready(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from datetime import date
+
+        job = import_module("data_sync_service.scheduler.paper_trading_update_job")
+        monkeypatch.setattr(job, "shanghai_today", lambda: date(2026, 10, 9))
+        monkeypatch.setattr(job, "is_non_trading_day", lambda _d: False)
+        monkeypatch.setattr(job, "_close_sync_ready", lambda: False)
+        recorded: list = []
+        monkeypatch.setattr(
+            job,
+            "insert_record",
+            lambda jt, success, last_ts_code=None, error_message=None: recorded.append(
+                (jt, success, error_message)
+            ),
+        )
+        called: list = []
+        monkeypatch.setattr(job, "run_update", lambda **kw: called.append(kw) or {})
+        job.run()
+        assert called == []
+        assert recorded == [(job.JOB_ID, False, "close_sync_not_ready")]
+
+    def test_update_uses_shanghai_today_date(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from datetime import date
+
+        job = import_module("data_sync_service.scheduler.paper_trading_update_job")
+        monkeypatch.setattr(job, "shanghai_today", lambda: date(2026, 10, 9))
+        monkeypatch.setattr(job, "is_non_trading_day", lambda _d: False)
+        monkeypatch.setattr(job, "_close_sync_ready", lambda: True)
+        recorded: list = []
+        monkeypatch.setattr(
+            job,
+            "insert_record",
+            lambda jt, success, last_ts_code=None, error_message=None: recorded.append(
+                (jt, success, error_message)
+            ),
+        )
+        captured: dict = {}
+
+        def _fake_update(**kw):
+            captured.update(kw)
+            return {"scanned": 1, "updated": 1, "closed": 0, "closeReasons": {}}
+
+        monkeypatch.setattr(job, "run_update", _fake_update)
+        job.run()
+        assert captured == {"today_iso": "2026-10-09"}
+        assert recorded == [(job.JOB_ID, True, None)]
+
+    def test_close_sync_ready_accepts_alias(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        job = import_module("data_sync_service.scheduler.paper_trading_update_job")
+        seen: list[str] = []
+
+        def _fake_today_run(alias: str):
+            seen.append(alias)
+            return {"success": alias == "close_sync"}
+
+        monkeypatch.setattr(job, "get_today_run", _fake_today_run)
+        assert job._close_sync_ready() is True
+        assert seen == ["stock_close_sync", "close_sync"]
 
 
 class TestMorningBriefJob:
@@ -1129,6 +1255,17 @@ def _patch_today_runs(
     monkeypatch.setattr(
         scheduler_pkg, "_automation_applied_today", lambda day: bool(state["applied"])
     )
+    # Isolate the newer post-close catch-up steps from real network/DB work.
+    for _mod in (
+        "etf_daily_job",
+        "paper_trading_update_job",
+        "daily_confirm_reconcile_job",
+        "factor_live_job",
+        "factor_vault_job",
+        "sgap_decay_job",
+        "strategy_alerts_job",
+    ):
+        monkeypatch.setattr(getattr(scheduler_pkg, _mod), "run", lambda: None)
     return state
 
 

@@ -441,3 +441,71 @@ def test_missing_choice_paper_log_is_marked_stale() -> None:
     assert book["scoreboard"]["stale"] is True
     assert book["health"]["scoreboard"]["ok"] is False
     assert book["health"]["scoreboard"]["stale"] is True
+
+
+def test_stale_automated_paper_ledger_warns_without_blocking_fresh() -> None:
+    book = _book(
+        "2026-12-10",
+        chain={
+            "panel": {"date": "2026-12-10", "coverage": 1.0},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+            "paper_ledger": {"date": "2026-12-04", "ledgerDate": "2026-12-04"},
+        },
+    )
+    assert book["fresh"] is True
+    assert book["health"]["paperLedger"]["ok"] is False
+    assert book["health"]["paperLedger"]["stale"] is True
+    assert book["health"]["paperLedger"]["date"] == "2026-12-04"
+    assert any("paper_trades" in w and "落后" in w for w in book["health"]["warnings"])
+    assert any("paper_trades" in w for w in book["warnings"])
+
+
+def test_fresh_automated_paper_ledger_is_ok_with_no_warning() -> None:
+    book = _book(
+        "2026-12-10",
+        chain={
+            "panel": {"date": "2026-12-10", "coverage": 1.0},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+            "paper_ledger": {"date": "2026-12-10"},
+        },
+    )
+    assert book["fresh"] is True
+    assert book["health"]["paperLedger"]["ok"] is True
+    assert book["health"]["paperLedger"]["stale"] is False
+    assert book["health"]["warnings"] == []
+    assert book["warnings"] == []
+
+
+def test_missing_or_empty_paper_ledger_is_skipped_gracefully() -> None:
+    missing = _book("2026-12-10")
+    assert missing["fresh"] is True
+    assert missing["health"]["paperLedger"]["ok"] is True
+    assert missing["health"]["paperLedger"]["skipped"] is True
+    assert missing["health"]["warnings"] == []
+
+    empty = _book(
+        "2026-12-10",
+        chain={
+            "panel": {"date": "2026-12-10", "coverage": 1.0},
+            "pool": {"skipped": False, "applied": True},
+            "parking_aligned": True,
+            "paper_ledger": None,
+        },
+    )
+    assert empty["fresh"] is True
+    assert empty["health"]["paperLedger"]["ok"] is True
+    assert empty["health"]["warnings"] == []
+
+
+def test_paper_ledger_snapshot_takes_latest_of_activity_and_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ob, "_paper_trades_activity_date", lambda: "2026-12-09")
+    monkeypatch.setattr(ob, "_paper_update_job_date", lambda: "2026-12-10")
+    assert ob._paper_ledger_snapshot() == {
+        "date": "2026-12-10",
+        "ledgerDate": "2026-12-09",
+        "jobDate": "2026-12-10",
+    }

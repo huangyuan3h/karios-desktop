@@ -119,34 +119,55 @@ configRoutes.put('/profiles/:id', async (c) => {
 
   const prev = store.profiles[idx]!;
   const req = parsed.data;
+  const provider = req.provider ?? prev.provider;
+
+  // Moving a profile to a different baseUrl must never carry the stored API
+  // key along: the caller must explicitly supply a key for the new endpoint.
+  const prevOpenaiBaseUrl = normalizeOptionalString(prev.openai?.baseUrl);
+  const nextOpenaiBaseUrl = normalizeOptionalString(req.openai?.baseUrl);
+  const openaiBaseUrlChanged =
+    provider === 'openai' &&
+    nextOpenaiBaseUrl !== undefined &&
+    nextOpenaiBaseUrl !== prevOpenaiBaseUrl;
+  const explicitOpenaiKey = normalizeOptionalString(req.openai?.apiKey);
+  if (openaiBaseUrlChanged && !explicitOpenaiKey) {
+    return c.json({ error: 'Changing baseUrl requires providing a new OpenAI API key' }, 400);
+  }
+
+  const prevOllamaBaseUrl =
+    normalizeOptionalString(prev.ollama?.baseUrl) ?? 'http://127.0.0.1:11434/v1';
+  const nextOllamaBaseUrl = normalizeOptionalString(req.ollama?.baseUrl);
+  const ollamaBaseUrlChanged =
+    provider === 'ollama' &&
+    nextOllamaBaseUrl !== undefined &&
+    nextOllamaBaseUrl !== prevOllamaBaseUrl;
+  const explicitOllamaKey = normalizeOptionalString(req.ollama?.apiKey);
 
   const merged = AiProfileSchema.parse({
     ...prev,
     name: req.name ? req.name.trim() : prev.name,
-    provider: req.provider ?? prev.provider,
+    provider,
     modelId: req.modelId ? req.modelId.trim() : prev.modelId,
     openai:
-      (req.provider ?? prev.provider) === 'openai'
+      provider === 'openai'
         ? {
-            apiKey: normalizeOptionalString(req.openai?.apiKey) ?? prev.openai?.apiKey ?? '',
-            baseUrl:
-              normalizeOptionalString(req.openai?.baseUrl) ?? prev.openai?.baseUrl ?? undefined,
+            apiKey: explicitOpenaiKey ?? prev.openai?.apiKey ?? '',
+            baseUrl: nextOpenaiBaseUrl ?? prev.openai?.baseUrl ?? undefined,
           }
         : undefined,
     google:
-      (req.provider ?? prev.provider) === 'google'
+      provider === 'google'
         ? {
             apiKey: normalizeOptionalString(req.google?.apiKey) ?? prev.google?.apiKey ?? '',
           }
         : undefined,
     ollama:
-      (req.provider ?? prev.provider) === 'ollama'
+      provider === 'ollama'
         ? {
-            baseUrl:
-              normalizeOptionalString(req.ollama?.baseUrl) ??
-              prev.ollama?.baseUrl ??
-              'http://127.0.0.1:11434/v1',
-            apiKey: normalizeOptionalString(req.ollama?.apiKey) ?? prev.ollama?.apiKey ?? undefined,
+            baseUrl: nextOllamaBaseUrl ?? prev.ollama?.baseUrl ?? 'http://127.0.0.1:11434/v1',
+            apiKey:
+              explicitOllamaKey ??
+              (ollamaBaseUrlChanged ? undefined : (prev.ollama?.apiKey ?? undefined)),
           }
         : undefined,
   });

@@ -54,8 +54,8 @@ def _day_of(value: Any) -> str:
 
 def _paper_snapshot() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return (
-        list_paper_trades(status="open", limit=200),
-        list_paper_trades(status="closed", limit=200),
+        list_paper_trades(status="open", limit=2000),
+        list_paper_trades(status="closed", limit=2000),
     )
 
 

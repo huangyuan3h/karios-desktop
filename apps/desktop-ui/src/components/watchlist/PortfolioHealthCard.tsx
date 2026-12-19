@@ -475,6 +475,10 @@ function M30OpsSection({
   overlayError = null,
   onWhipOverlay,
   chainIdle = null,
+  bookError = null,
+  scoreboardStale = false,
+  scoreboardAsOf = null,
+  warnings = [],
 }: {
   data: PortfolioHealthResponse;
   capital: number | null;
@@ -490,6 +494,12 @@ function M30OpsSection({
   onWhipOverlay?: (status: 'accepted' | 'cleared') => void;
   /** Same sentence as operator-book `idleReason` when the close chain is not fresh. */
   chainIdle?: string | null;
+  /** Operator-book query failure / missing payload — never render as healthy. */
+  bookError?: string | null;
+  /** Scoreboard ledger (choice_paper_log) is behind the expected session. */
+  scoreboardStale?: boolean;
+  scoreboardAsOf?: string | null;
+  warnings?: string[];
 }) {
   const cadence = useFollowCadence();
   const today = getShanghaiTodayIso();
@@ -655,14 +665,18 @@ function M30OpsSection({
             : `单线偏离 ${report.maxLineDriftPt}pt`;
   const deferredSuffix = hasDeferred ? `（S-3 买入 ${deferredStockBuys} 笔${riskCause}暂缓）` : '';
   const shownOrders = orders;
-  const mark = orders.length > 0 || hasDeferred || chainIdle ? '⚠ ' : '✓ ';
+  const mark = orders.length > 0 || hasDeferred || chainIdle || bookError ? '⚠ ' : '✓ ';
   const headline = chainIdle
     ? orders.length > 0
       ? `链路未就绪 · ${chainIdle} · 仍有 ${orders.length} 笔待看`
       : `链路未就绪 · ${chainIdle}`
-    : orders.length > 0
-      ? `今天：卖 ${sells} 笔、买 ${buys} 笔，共 ${orders.length} 笔（${why}）${deferredSuffix} · ${openWord}开盘执行（收盘信号）`
-      : `今天无需操作 · ${openWord}开盘无单`;
+    : bookError
+      ? orders.length > 0
+        ? `${bookError} · 仍有 ${orders.length} 笔待看`
+        : bookError
+      : orders.length > 0
+        ? `今天：卖 ${sells} 笔、买 ${buys} 笔，共 ${orders.length} 笔（${why}）${deferredSuffix} · ${openWord}开盘执行（收盘信号）`
+        : `今天无需操作 · ${openWord}开盘无单`;
   const mustActRow = mustActActions[0] ?? null;
   const mustActSym = mustActRow ? m30BareCode(mustActRow.symbol) : null;
   /** Backend target line for the warned leg (pct / price for the conditional row). */
@@ -687,7 +701,7 @@ function M30OpsSection({
           data-testid="ops-conclusion"
           className={cn(
             'text-[13px]',
-            chainIdle || orders.length > 0 || hasDeferred
+            chainIdle || bookError || orders.length > 0 || hasDeferred
               ? 'text-amber-700 dark:text-amber-300'
               : 'text-emerald-700 dark:text-emerald-300',
           )}
@@ -714,6 +728,25 @@ function M30OpsSection({
         <ExecutionTimingBadge kind="close-buy" testId="ops-timing-buy" />
         <span>卖出先于买入；收盘后信号不改单，次日开盘按计划执行。</span>
       </div>
+
+      {bookError || scoreboardStale || warnings.length > 0 ? (
+        <div
+          data-testid="ops-book-status"
+          className="mt-1.5 flex flex-col gap-0.5 rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-1 text-[10px] text-amber-800 dark:text-amber-200"
+        >
+          {bookError ? <span data-testid="ops-book-error">⚠ {bookError}</span> : null}
+          {scoreboardStale ? (
+            <span data-testid="ops-scoreboard-stale">
+              ⚠ 记分板过期{scoreboardAsOf ? `（截至 ${scoreboardAsOf}）` : ''}
+            </span>
+          ) : null}
+          {warnings.map((w, i) => (
+            <span key={`${w}-${i}`} data-testid="ops-book-warning">
+              {w}
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       {suppressedSameKeyBuys > 0 ? (
         <p
@@ -1775,8 +1808,22 @@ export function PortfolioHealthCard({
     }));
   }, [b3Q.data]);
   const b3Error = b3Q.data && !b3Q.data.ok ? (b3Q.data.error ?? '未知') : null;
-  const bookQ = useOperatorBookQuery(mode === 'homeport' && coreView);
+  const bookScope = mode === 'homeport' && coreView;
+  const bookQ = useOperatorBookQuery(bookScope);
   const chainIdle = bookQ.data?.fresh === false ? (bookQ.data.idleReason ?? '收盘链未就绪') : null;
+  const bookError = bookScope
+    ? bookQ.isError
+      ? `操作清单加载失败：${bookQ.error instanceof Error ? bookQ.error.message : '请求失败'}`
+      : bookQ.data == null
+        ? bookQ.isLoading
+          ? '操作清单加载中…'
+          : '操作清单不可用（未返回数据）'
+        : null
+    : null;
+  const bookScoreboardStale =
+    bookQ.data?.scoreboardStale === true || bookQ.data?.scoreboard?.stale === true;
+  const bookScoreboardAsOf = bookQ.data?.scoreboardAsOf ?? bookQ.data?.scoreboard?.asOf ?? null;
+  const bookWarnings = bookQ.data?.warnings ?? bookQ.data?.health?.warnings ?? [];
   const reconByMarket = React.useMemo(() => {
     const m = new Map<string, ReconItem>();
     for (const r of reconQ.data?.items ?? []) m.set(r.market, r);
@@ -1875,11 +1922,11 @@ export function PortfolioHealthCard({
     }
     return m;
   }, [data]);
-  const satToday = new Date().toISOString().slice(0, 10);
+  const satToday = getShanghaiTodayIso();
   const satStart = (() => {
     const d = new Date();
     d.setFullYear(d.getFullYear() - 1);
-    return d.toISOString().slice(0, 10);
+    return getShanghaiTodayIso(d);
   })();
   const satStrategy: TimelineStrategy =
     mode === 'starship' ||
@@ -2136,6 +2183,10 @@ export function PortfolioHealthCard({
                 overlayError={overlayError}
                 onWhipOverlay={handleWhipOverlay}
                 chainIdle={chainIdle}
+                bookError={bookError}
+                scoreboardStale={bookScoreboardStale}
+                scoreboardAsOf={bookScoreboardAsOf}
+                warnings={bookWarnings}
               />
             ) : null}
             {/* 次要信息：规则说明 / 动量条 / 停车体检 / 对账细节 / 股票篮 ——

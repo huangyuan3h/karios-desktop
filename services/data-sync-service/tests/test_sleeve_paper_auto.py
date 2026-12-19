@@ -257,6 +257,22 @@ def test_rotate_aborts_when_exit_fill_missing():
     assert new_open == []
 
 
+def test_paper_sleeve_holdings_requests_full_open_book(monkeypatch):
+    seen: list[dict] = []
+
+    def _fake_list(**kwargs):
+        seen.append(kwargs)
+        return []
+
+    monkeypatch.setattr(sa, "list_paper_trades", _fake_list)
+    paper_sleeve_holdings()
+    sa._open_sleeve_legs()
+    assert seen == [
+        {"status": "open", "limit": 1000},
+        {"status": "open", "limit": 1000},
+    ]
+
+
 def test_paper_sleeve_holdings_normalizes_units_and_keeps_entry_date():
     rows = [
         {"symbol": "CN:600000", "sleevePct": 0.1, "entryDate": "2026-08-01"},

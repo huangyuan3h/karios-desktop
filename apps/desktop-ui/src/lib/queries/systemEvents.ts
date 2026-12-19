@@ -1,6 +1,6 @@
 'use client';
 
-const BASE = process.env.NEXT_PUBLIC_DATA_SYNC_BASE_URL ?? 'http://localhost:4330';
+import { DATA_SYNC_BASE_URL } from '@/lib/endpoints';
 
 export type SystemEvent = {
   id: number;
@@ -15,13 +15,22 @@ export type SystemEvent = {
 };
 
 export async function fetchSystemEvents(limit = 50): Promise<SystemEvent[]> {
-  const r = await fetch(`${BASE}/api/health/system-events?limit=${limit}`, { cache: 'no-store' });
-  if (!r.ok) return [];
+  const r = await fetch(`${DATA_SYNC_BASE_URL}/api/health/system-events?limit=${limit}`, {
+    cache: 'no-store',
+  });
+  if (!r.ok) {
+    const txt = await r.text().catch(() => '');
+    throw new Error(
+      `system events failed: ${r.status} ${r.statusText}${txt ? `: ${txt}` : ''}`.trim(),
+    );
+  }
   const j = await r.json();
   return (j.events ?? []) as SystemEvent[];
 }
 
 export async function resolveSystemEvent(id: number): Promise<boolean> {
-  const r = await fetch(`${BASE}/api/health/system-events/${id}/resolve`, { method: 'POST' });
+  const r = await fetch(`${DATA_SYNC_BASE_URL}/api/health/system-events/${id}/resolve`, {
+    method: 'POST',
+  });
   return r.ok;
 }

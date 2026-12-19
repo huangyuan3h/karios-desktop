@@ -38,8 +38,8 @@ def test_catalog_has_three_tiers_plus_sunset_in_order() -> None:
         ("balanced", "稳健"),
         ("balanced", "均衡"),
         ("balanced", "均衡"),
-        ("defense", "防守"),
-        ("live", "Live 底座"),
+        ("live", "默认实盘"),
+        ("defense", "停车/防守底座"),
         ("balanced", "均衡"),
     ]
 
@@ -120,4 +120,38 @@ def test_catalog_route_contract() -> None:
     }
     assert by_key["starport"]["status"] == "product_candidate_increment"
     assert by_key["homeport"]["timelineStrategy"] == "homeport_m30"
+    assert by_key["homeport"]["status"] == "live"
+    assert by_key["homeport"]["role"] == "live"
+    assert "默认实盘" in by_key["homeport"]["statusLabel"]
     assert by_key["harbor"]["status"] == "live"
+    assert by_key["harbor"]["role"] == "defense"
+    assert "日落" in by_key["harbor"]["statusLabel"]
+    assert "现在实盘用的就是它" not in by_key["harbor"]["structure"]
+
+
+def test_catalog_prose_matches_own_windows_and_has_no_stale_live_claim() -> None:
+    by_key = {row["key"]: row for row in strategy_catalog()}
+
+    homeport = by_key["homeport"]
+    homeport_text = " ".join([homeport["structure"], *homeport["pros"], *homeport["cons"]])
+    assert "+43.4%/+41.9%/+35.4%/+146.6%" in homeport_text
+    assert "+146.6% vs +197.1%" in homeport_text
+    assert "+153%" not in homeport_text
+    assert "+208%" not in homeport_text
+
+    harbor = by_key["harbor"]
+    harbor_text = " ".join([harbor["structure"], *harbor["pros"], *harbor["cons"]])
+    assert "+54.4%/+52.0%/+50.2%/+197.1%" in harbor_text
+    assert "+55%" not in harbor_text
+    assert "+202%" not in harbor_text
+    assert "现在实盘用的就是它" not in harbor_text
+    assert "实盘基线" not in harbor_text
+
+    starport = by_key["starport"]
+    starport_text = " ".join([starport["structure"], *starport["pros"], *starport["cons"]])
+    assert "+163.3%" in starport_text
+    assert "+169%" not in starport_text
+
+    robust_text = " ".join(by_key["starship_robust"]["cons"])
+    assert "Live 自动执行仍为港湾" not in robust_text
+    assert "母港M30" in robust_text

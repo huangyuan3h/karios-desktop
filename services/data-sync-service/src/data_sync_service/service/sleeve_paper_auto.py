@@ -64,7 +64,7 @@ def paper_sleeve_holdings(rows: list[dict[str, Any]] | None = None) -> list[dict
     trail8 exit — without it the Live state machine silently skips it.
     """
     if rows is None:
-        rows = list_paper_trades(status="open")
+        rows = list_paper_trades(status="open", limit=1000)
     out: list[dict[str, Any]] = []
     for t in rows:
         sym = str(t.get("symbol") or "")
@@ -87,7 +87,7 @@ def paper_sleeve_holdings(rows: list[dict[str, Any]] | None = None) -> list[dict
 def _open_sleeve_legs() -> list[dict[str, Any]]:
     return [
         t
-        for t in list_paper_trades(status="open")
+        for t in list_paper_trades(status="open", limit=1000)
         if str(t.get("symbol") or "").upper() in CANDIDATE_SYMBOLS
     ]
 

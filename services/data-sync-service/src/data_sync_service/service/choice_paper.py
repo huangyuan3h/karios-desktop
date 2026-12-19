@@ -10,6 +10,7 @@ rate, a missing return, or an unclosed session is stored as 0.
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,62 @@ COLUMNS = (
     "h2a25_nav",
     "note",
 )
+
+# Daily returns are stored as decimal fractions (0.001 = +0.1%). A half-day
+# move beyond ±50% is not a plausible scoreboard return and NaN/Inf corrupts
+# NAV compounding, so reject both at every write boundary.
+MAX_ABS_DAILY_RETURN = 0.5
+
+
+def validate_daily_return(value: Any, field: str) -> float | None:
+    """Validate one optional decimal daily return; raises ValueError."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a finite number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be a finite number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{field} must be a finite number")
+    if number < -MAX_ABS_DAILY_RETURN or number > MAX_ABS_DAILY_RETURN:
+        raise ValueError(
+            f"{field} must be between -{MAX_ABS_DAILY_RETURN} and {MAX_ABS_DAILY_RETURN} "
+            "(decimal daily return)"
+        )
+    return number
+
+
+def _latest_row(
+    rows: list[dict[str, Any]],
+    *,
+    today: str | None = None,
+    include_future: bool = False,
+) -> dict[str, Any]:
+    """Latest row by ISO date, ignoring future-dated rows by default.
+
+    A corrupted/future-dated scoreboard row must never mask staleness, so
+    rows dated after Asia/Shanghai today are ignored unless explicitly asked.
+    """
+    if today is None:
+        from data_sync_service.service.trade_calendar_utils import shanghai_today_iso
+
+        cutoff = shanghai_today_iso()
+    else:
+        cutoff = str(today)[:10]
+    latest: dict[str, Any] = {}
+    latest_date = ""
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_date = str(row.get("date") or "")[:10]
+        if not include_future and row_date > cutoff:
+            continue
+        if row_date >= latest_date:
+            latest = row
+            latest_date = row_date
+    return latest
 
 
 def read_choice_log(path: Path | str) -> list[dict[str, str]]:
@@ -62,6 +119,9 @@ def apply_choice_day(
 ) -> list[dict[str, Any]]:
     """Return rows with ``day`` inserted or replaced. Earlier NAVs stay put."""
     day = day[:10]
+    live_ret = validate_daily_return(live_ret, "liveRet")
+    follow_ret = validate_daily_return(follow_ret, "followRet")
+    harbor_ret = validate_daily_return(harbor_ret, "harborRet")
     prior = [row for row in rows if str(row.get("date") or "")[:10] < day]
     later = [row for row in rows if str(row.get("date") or "")[:10] > day]
     base = prior[-1] if prior else None

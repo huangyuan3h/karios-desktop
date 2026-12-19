@@ -63,7 +63,7 @@ def _smoke_symbol() -> str:
     return sym
 
 
-def _mock_prices(smoke_symbol: str, close_price: float):
+def _mock_prices(smoke_symbol: str, close_price: float, bar_date: str = ENTRY_DATE):
     """Patch fetch_last_ohlcv_batch so the smoke symbol sees ``close_price``.
 
     2026-08-11 hardening: the fake feed ONLY serves bars for the smoke
@@ -80,7 +80,7 @@ def _mock_prices(smoke_symbol: str, close_price: float):
     def fake_fetch(ts_codes, days=2):
         if not ts_codes or smoke_ts not in ts_codes:
             return {}
-        return {smoke_ts: [(ENTRY_DATE, close_price, close_price, close_price, close_price, 10000)]}
+        return {smoke_ts: [(bar_date, close_price, close_price, close_price, close_price, 10000)]}
 
     return patch.object(pt_svc, "fetch_last_ohlcv_batch", side_effect=fake_fetch)
 
@@ -159,7 +159,7 @@ def test_postclose_chain_end_to_end() -> None:
     )
     assert open_row is not None, "trade did not open"
     with (
-        _mock_prices(sym, close_price=300.0),
+        _mock_prices(sym, close_price=300.0, bar_date=UPDATE_DATE),
         patch.object(pt_svc.pt_db, "get_open_paper_trades", return_value=[open_row]),
     ):
         upd = run_update(today_iso=UPDATE_DATE)

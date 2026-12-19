@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 
+import { getShanghaiTodayIso } from '@/lib/market-hours';
 import {
   useBacktestRunQuery,
   GATE_LEVELS,
@@ -14,12 +15,11 @@ import { MobileButton, MobileCard, MobileField, MobileSection, StatusPill } from
 
 function defaultParams(): BacktestParams {
   const end = new Date();
-  const start = new Date();
+  const start = new Date(end);
   start.setFullYear(end.getFullYear() - 1);
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
   return {
-    start: iso(start),
-    end: iso(end),
+    start: getShanghaiTodayIso(start),
+    end: getShanghaiTodayIso(end),
     scoreThreshold: 70,
     maxHoldDays: 20,
     stopLossPct: 6,

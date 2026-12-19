@@ -279,6 +279,32 @@ def upsert_score_daily(rows: list[dict[str, Any]]) -> int:
     return len(values)
 
 
+def score_daily_coverage(trade_date: str, symbol_prefix: str) -> dict[str, Any]:
+    """Return row count + latest recorded_at for one market's scores on a day.
+
+    Used by the HK catch-up path to tell whether today's HK scores are missing
+    or were written before the day's HK bars finished syncing.
+    """
+    ensure_tables()
+    like = f"{str(symbol_prefix).replace('%', '')}%"
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT COUNT(*), MAX(recorded_at)
+                FROM {SCORE_TABLE}
+                WHERE trade_date = %s AND symbol LIKE %s
+                """,
+                (str(trade_date), like),
+            )
+            row = cur.fetchone()
+    count = int(row[0] or 0) if row else 0
+    latest = row[1] if row and len(row) > 1 else None
+    if latest is not None and hasattr(latest, "isoformat"):
+        latest = latest.isoformat()
+    return {"count": count, "latestRecordedAt": str(latest) if latest else None}
+
+
 def get_scores_for_symbol(symbol: str, trade_dates: list[str]) -> list[dict[str, Any]]:
     ensure_tables()
     if not trade_dates:

@@ -60,7 +60,17 @@ async def require_api_key(
     """
     from ..config import get_settings  # local import → avoid cycle on app import
 
-    valid_keys = get_settings().karios_api_keys
+    # Load root .env (config._load_env) before parsing the key env var.
+    settings = get_settings()
+    quota_tracker = None
+    try:
+        from .key_quota import keys_from_env, quota_tracker
+
+        api_keys = keys_from_env()
+        valid_keys = tuple(key.secret for key in api_keys)
+    except ValueError:
+        api_keys = []
+        valid_keys = settings.karios_api_keys
     if not valid_keys:
         return  # auth disabled — keep zero-friction for local dev / first run
 
@@ -84,3 +94,7 @@ async def require_api_key(
             detail="Invalid API key",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    matched = next((key for key in api_keys if key.secret == token), None)
+    if matched is not None and quota_tracker is not None:
+        # Per-key rpm/rph/rpd quota (OPT-051); unlimited/legacy entries no-op.
+        quota_tracker.check_and_record(matched)

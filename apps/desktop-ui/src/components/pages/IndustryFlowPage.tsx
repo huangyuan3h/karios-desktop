@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { getShanghaiTodayIso } from '@/lib/market-hours';
 import {
   HotIndustryWorkflowCard,
   type HotIndustryPick,
@@ -662,7 +663,7 @@ export function IndustryFlowPage() {
           <MainlineSection resp={mainlineResp ?? null} />
           {(() => {
             const rows = resp.top.slice(0, 500);
-            const asOfDate = resp.asOfDate || new Date().toISOString().slice(0, 10);
+            const asOfDate = resp.asOfDate || getShanghaiTodayIso();
             const baseDays = resp.days || 10;
             const top = 10;
             const dates = resp.dates ?? rows[0]?.series10d?.map((p) => p.date) ?? [];

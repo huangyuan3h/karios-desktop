@@ -41,6 +41,40 @@ describe('auth (Family Hub Phase 0)', () => {
     expect((captured.headers as Headers).get('X-Karios-Key')).toBeNull();
   });
 
+  it('matches parsed hostnames only, never raw substring spoofs', async () => {
+    setGatewayKey('sekrit');
+    const captured: Record<string, unknown> = {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        captured.url = String(input);
+        captured.headers = new Headers(init?.headers);
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      }),
+    );
+    installFetchAuth();
+
+    for (const url of [
+      'https://example.com/path?next=https://karios.it-t.xyz',
+      'https://karios.it-t.xyz.evil.com/healthz',
+      'https://evil-it-t.xyz/healthz',
+      'https://evil.com/karios.it-t.xyz',
+    ]) {
+      await window.fetch(url);
+      expect((captured.headers as Headers).get('X-Karios-Key')).toBeNull();
+    }
+
+    for (const url of [
+      'https://karios.it-t.xyz/api/x',
+      'https://agent.it-t.xyz/api/x',
+      'http://localhost:4330/api/x',
+      'http://127.0.0.1:4330/api/x',
+    ]) {
+      await window.fetch(url);
+      expect((captured.headers as Headers).get('X-Karios-Key')).toBe('sekrit');
+    }
+  });
+
   it('clears the key and broadcasts on 401', async () => {
     setGatewayKey('bad');
     vi.stubGlobal(

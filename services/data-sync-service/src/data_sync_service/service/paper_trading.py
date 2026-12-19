@@ -251,13 +251,33 @@ def run_intake(*, trade_date: str | None = None) -> dict[str, Any]:
 
 
 def _holding_days_for(entry_date_iso: str, today_iso: str) -> int:
-    """Trading-day count between entry_date and today. v0 counts calendar days
-    (correct enough for a 5-day max hold; refine later with the trade calendar)."""
+    """Trading-day count between entry_date and today (SSE trade_calendar).
+
+    Falls back to calendar days only when the trade_calendar lookup fails or
+    returns no open sessions (e.g. unseeded local DB).
+    """
     try:
-        e = date.fromisoformat(str(entry_date_iso or ""))
-        t = date.fromisoformat(str(today_iso or ""))
+        e = date.fromisoformat(str(entry_date_iso or "")[:10])
+        t = date.fromisoformat(str(today_iso or "")[:10])
     except (ValueError, TypeError):
         return 0
+    if t <= e:
+        return 0
+    try:
+        from data_sync_service.db.trade_calendar import get_open_dates
+
+        opens = get_open_dates(exchange="SSE", start_date=e, end_date=t)
+    except Exception as exc:  # noqa: BLE001 — calendar unavailable → calendar-day fallback
+        logger.debug("paper_trade trade_calendar lookup failed: %s", exc)
+        opens = []
+    if opens:
+        e_iso = e.isoformat()
+        count = 0
+        for d in opens:
+            ds = d.isoformat() if hasattr(d, "isoformat") else str(d)[:10]
+            if ds > e_iso:
+                count += 1
+        return count
     return max(0, (t - e).days)
 
 
@@ -298,7 +318,11 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
         return summary
     summary["scanned"] = len(open_trades)
 
-    from data_sync_service.service.paper_entry_fill import try_resolve_pending_open
+    from data_sync_service.service.paper_entry_fill import (
+        is_limit_down_close,
+        pending_open_unfillable_limit_up,
+        try_resolve_pending_open,
+    )
 
     # next_open exits (Harbor sleeve): the 18:20 job closes the leg with the
     # signal-day close as placeholder and closeDate = T+1; once the T+1 open bar
@@ -350,6 +374,7 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
 
     # next_open: patch placeholder entry_price once the fill bar's open lands.
     pending_fixed = 0
+    voided_ids: set[str] = set()
     for t in open_trades:
         snap = t.get("signalSnapshot") or t.get("signal_snapshot") or {}
         if not isinstance(snap, dict) or not snap.get("pendingOpenFill"):
@@ -363,6 +388,23 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
             signal_snapshot=snap,
         )
         if open_px is None:
+            # P1-2: a CN entry that opened pinned at limit-up cannot be bought;
+            # void the placeholder row (engine skips the buy) instead of
+            # leaving it open forever at the signal-close placeholder.
+            try:
+                unfillable = pending_open_unfillable_limit_up(
+                    ts_code=resolved[1],
+                    entry_date=str(t.get("entryDate") or t.get("entry_date") or ""),
+                    signal_snapshot=snap,
+                )
+                if unfillable and pt_db.void_unfilled_paper_trade(str(t.get("id") or "")):
+                    voided_ids.add(str(t.get("id") or ""))
+                    logger.info(
+                        "paper_trade pending entry voided (limit-up open): %s",
+                        t.get("symbol"),
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("paper_trade limit-up void failed for %s: %s", t.get("symbol"), exc)
             continue
         new_snap = dict(snap)
         new_snap["pendingOpenFill"] = False
@@ -381,6 +423,9 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
             t["entryPrice"] = open_px
             t["signalSnapshot"] = new_snap
     summary["pendingOpenFilled"] = pending_fixed
+    summary["pendingOpenVoidedLimitUp"] = len(voided_ids)
+    if voided_ids:
+        open_trades = [t for t in open_trades if str(t.get("id") or "") not in voided_ids]
 
     # Batch-fetch latest closes for the open symbols' CN/HK ts_codes.
     ts_codes: list[str] = []
@@ -390,20 +435,42 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
             ts_codes.append(resolved[1])
 
     closes_by_ts: dict[str, float] = {}
+    prev_closes_by_ts: dict[str, float] = {}
     bars_by_ts_all: dict[str, list] = {}  # raw bars; peak computed per-trade below
+    today_key = today_iso[:10]
     if ts_codes:
         try:
-            bars_by_ts_all = fetch_last_ohlcv_batch(ts_codes, days=max(pt_db.MAX_HOLD_DAYS, 5) + 2)
+            # P2-2: keep enough lookback that `_atr_pct_at_entry` still has its
+            # 15 pre-entry bars after 47+ trading days of holding.
+            bars_by_ts_all = fetch_last_ohlcv_batch(
+                ts_codes, days=max(pt_db.MAX_HOLD_DAYS, 60) + 30
+            )
             for ts, bars in bars_by_ts_all.items():
                 if not bars:
                     continue
                 last = bars[-1]
+                # P2-4: only treat a bar as today's settlement price when its
+                # date is today; stale/suspended symbols keep their old state.
+                if str(last[0])[:10] != today_key:
+                    continue
                 close = last[4] if len(last) >= 5 else None
-                if close is not None:
-                    try:
-                        closes_by_ts[str(ts)] = float(close)
-                    except (TypeError, ValueError):
+                if close is None:
+                    continue
+                try:
+                    closes_by_ts[str(ts)] = float(close)
+                except (TypeError, ValueError):
+                    continue
+                prev_close: float | None = None
+                for b in reversed(bars[:-1]):
+                    if str(b[0])[:10] >= today_key:
                         continue
+                    try:
+                        prev_close = float(b[4])
+                    except (TypeError, ValueError):
+                        prev_close = None
+                    break
+                if prev_close is not None:
+                    prev_closes_by_ts[str(ts)] = prev_close
         except Exception as exc:  # noqa: BLE001
             logger.warning("paper_trade update fetch_last_ohlcv_batch failed: %s", exc)
 
@@ -415,7 +482,11 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("paper_trade update list_registry failed: %s", exc)
 
+    closed_ids: set[str] = set()
     for t in open_trades:
+        tid = str(t.get("id") or "")
+        if tid and tid in closed_ids:
+            continue
         sym = str(t.get("symbol") or "")
         resolved = _resolve_ts_code(sym)
         if resolved is None or resolved[1] not in closes_by_ts:
@@ -429,15 +500,14 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
         entry_price = _row_number(t, "entryPrice", "entry_price")
         if entry_price is None or entry_price <= 0:
             continue
+        entry_date = str(_row_str(t, "entryDate", "entry_date") or "")
         gross_pnl_pct = (close_price - entry_price) / entry_price * 100.0
         # v0.2: round-trip cost applies once, at close time. For open trades
         # we keep showing the gross pnl (costs not yet incurred); the NET
         # value is what close conditions and the final pnl_pct use.
         costs_pct = round_trip_cost_pct_at(market, entry_price, close_price) * 100.0
         net_pnl = gross_pnl_pct - costs_pct
-        holding_days = _holding_days_for(
-            str(_row_str(t, "entryDate", "entry_date") or ""), today_iso
-        )
+        holding_days = _holding_days_for(entry_date, today_iso)
 
         # OPT-105 (2026-08-13 固化): CN S-3 paper exits switch to the
         # entry-locked ATR% x S3_ATR_STOP_MULT line while today's regime is
@@ -447,9 +517,8 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
         stop_pct = pt_db.STOP_LOSS_PCT
         trail_pct = pt_db.TRAILING_STOP_PCT
         if market == "CN" and str(t.get("source") or "") == "S3":
-            entry = _row_str(t, "entryDate", "entry_date") or ""
-            atr_pct = _atr_pct_at_entry(bars_by_ts_all.get(ts, []), entry, entry_price)
-            if atr_pct > 0 and _cn_regime_today() == REGIME_STRONG:
+            atr_pct = _atr_pct_at_entry(bars_by_ts_all.get(ts, []), entry_date, entry_price)
+            if atr_pct > 0 and _cn_regime_today(today_iso) == REGIME_STRONG:
                 stop_pct = trail_pct = -(pt_db.S3_ATR_STOP_MULT * atr_pct)
 
         # D2 (2026-08-14): environment-aware max-hold — S-3 entries made on
@@ -489,9 +558,8 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
         # trailing the close-based engine never fires)).
         if reason is None and trail_pct != 0:
             peak = 0.0
-            entry = _row_str(t, "entryDate", "entry_date") or ""
             for b in bars_by_ts_all.get(ts, []):
-                if str(b[0]) < entry:
+                if str(b[0]) < entry_date:
                     continue
                 try:
                     c = float(b[4])
@@ -508,9 +576,8 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
         if reason is None and pt_db.PROFIT_TRAIL_TRIGGER_PCT > 0 and pt_db.PROFIT_TRAIL_PCT < 0:
             entry_px = _row_number(t, "entryPrice", "entry_price") or 0.0
             peak = 0.0
-            entry = _row_str(t, "entryDate", "entry_date") or ""
             for b in bars_by_ts_all.get(ts, []):
-                if str(b[0]) < entry:
+                if str(b[0]) < entry_date:
                     continue
                 try:
                     h = float(b[2])
@@ -525,10 +592,19 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
                 and (close_price - peak) / peak * 100.0 <= pt_db.PROFIT_TRAIL_PCT
             ):
                 reason = pt_db.CLOSE_REASON_TRAILING
+        # P1-1: align S-3 / S3HK exits with the frozen backtest engine.
+        # (a) A-share T+1: a CN leg cannot be sold on its fill/entry day.
+        # (b) Limit-down deferral: a CN close pinned at the board limit-down
+        #     is not executable; roll the exit to the next session.
+        if reason is not None and market == "CN":
+            if entry_date[:10] >= today_key:
+                reason = None
+            elif is_limit_down_close(ts, prev_closes_by_ts.get(ts), close_price):
+                reason = None
         if reason is not None:
             try:
                 pt_db.close_paper_trade(
-                    trade_id=str(t.get("id") or ""),
+                    trade_id=tid,
                     close_date=today_iso,
                     close_price=close_price,
                     pnl_pct=net_pnl,
@@ -540,8 +616,40 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("close_paper_trade (%s) failed for %s: %s", reason, sym, exc)
                 continue
+            if tid:
+                closed_ids.add(tid)
             summary["closed"] += 1
             summary["closeReasons"][reason] = summary["closeReasons"].get(reason, 0) + 1
+            # P1-3: pyramid-add child legs exit with their main leg on the
+            # same day/price/reason so they never linger as orphan positions.
+            if not _is_pyramid_add_leg(t):
+                source = t.get("source")
+                for child in open_trades:
+                    child_id = str(child.get("id") or "")
+                    if child_id == tid or (child_id and child_id in closed_ids):
+                        continue
+                    if str(child.get("symbol") or "") != sym:
+                        continue
+                    if str(child.get("source") or "") != str(source or ""):
+                        continue
+                    if not _is_pyramid_add_leg(child):
+                        continue
+                    try:
+                        closed_child = _close_pyramid_add_leg(
+                            child=child,
+                            today_iso=today_iso,
+                            close_price=close_price,
+                            close_reason=reason,
+                            market=market,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("pyramid-add cascade close failed for %s: %s", sym, exc)
+                        continue
+                    if closed_child:
+                        if child_id:
+                            closed_ids.add(child_id)
+                        summary["closed"] += 1
+                        summary["closeReasons"][reason] = summary["closeReasons"].get(reason, 0) + 1
             continue
 
         # Otherwise just touch the live state (still GROSS pnl for open rows).
@@ -580,6 +688,41 @@ def _row_str(t: dict[str, Any], camel: str, snake: str) -> str | None:
     return str(raw) if raw is not None else None
 
 
+def _is_pyramid_add_leg(t: dict[str, Any]) -> bool:
+    why = _row_str(t, "whyAtEntry", "why_at_entry") or ""
+    return "pyramid-add" in why
+
+
+def _close_pyramid_add_leg(
+    *,
+    child: dict[str, Any],
+    today_iso: str,
+    close_price: float,
+    close_reason: str,
+    market: str,
+) -> bool:
+    """Close one pyramid-add child leg with its parent's exit price/reason."""
+    entry_price = _row_number(child, "entryPrice", "entry_price") or 0.0
+    if entry_price > 0:
+        gross = (close_price - entry_price) / entry_price * 100.0
+        costs = round_trip_cost_pct_at(market, entry_price, close_price) * 100.0
+    else:
+        gross = 0.0
+        costs = round_trip_cost_pct_at(market, close_price, close_price) * 100.0
+    entry_date = str(_row_str(child, "entryDate", "entry_date") or "")
+    pt_db.close_paper_trade(
+        trade_id=str(child.get("id") or ""),
+        close_date=today_iso,
+        close_price=close_price,
+        pnl_pct=gross - costs,
+        holding_days=_holding_days_for(entry_date, today_iso),
+        close_reason=close_reason,
+        gross_pnl_pct=gross,
+        costs_pct=costs,
+    )
+    return True
+
+
 def _atr_pct_at_entry(bars: list, entry_date: str, entry_price: float) -> float:
     """ATR14 / entry_price x 100 computed from the sessions BEFORE entry.
 
@@ -606,17 +749,19 @@ def _atr_pct_at_entry(bars: list, entry_date: str, entry_price: float) -> float:
     return sum(trs) / len(trs) / float(entry_price) * 100.0
 
 
-def _cn_regime_today() -> str | None:
-    """Today's CN market regime (backtest engine's market-aware loader —
-    same source the S-3 candidate build uses). None on failure → fixed
-    stops apply (safe fallback)."""
+def _cn_regime_today(today_iso: str | None = None) -> str | None:
+    """CN market regime for ``today_iso`` (defaults to wall-clock today).
+
+    Uses the backtest engine's market-aware loader — same source the S-3
+    candidate build uses. None on failure → fixed stops apply (safe fallback).
+    """
     from data_sync_service.service.backtest_engine import (
         BacktestConfig,
         _load_regime_by_day,
     )
 
     try:
-        today = pt_db.today_iso()
+        today = str(today_iso or pt_db.today_iso())[:10]
         cfg = BacktestConfig(start_date=today, end_date=today, market="CN", gates="full")
         return _load_regime_by_day(cfg, [today]).get(today)
     except Exception as exc:  # noqa: BLE001

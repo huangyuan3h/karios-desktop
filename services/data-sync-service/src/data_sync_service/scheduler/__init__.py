@@ -71,6 +71,10 @@ from data_sync_service.scheduler import (
     zt_pool_snapshot_job,
 )
 
+# Time-sensitive intraday jobs must not fire/execute hours late after a
+# wake-from-sleep or long restart (the global default is 12h).
+INTRADAY_MISFIRE_GRACE_SECONDS = 15 * 60
+
 
 def create_scheduler() -> BackgroundScheduler:
     scheduler = BackgroundScheduler(
@@ -211,6 +215,7 @@ def create_scheduler() -> BackgroundScheduler:
         intraday_score_job.build_trigger(),
         id=intraday_score_job.JOB_ID,
         replace_existing=True,
+        misfire_grace_time=INTRADAY_MISFIRE_GRACE_SECONDS,
     )
     scheduler.add_job(
         eastmoney_industry_job.run,
@@ -269,6 +274,7 @@ def create_scheduler() -> BackgroundScheduler:
         satellite_live_job.build_trigger(),
         id=satellite_live_job.JOB_ID,
         replace_existing=True,
+        misfire_grace_time=INTRADAY_MISFIRE_GRACE_SECONDS,
     )
     scheduler.add_job(
         minute_capture_job.run,
@@ -344,6 +350,7 @@ def create_scheduler() -> BackgroundScheduler:
         intraday_alarm_job.build_trigger(),
         id=intraday_alarm_job.JOB_ID,
         replace_existing=True,
+        misfire_grace_time=INTRADAY_MISFIRE_GRACE_SECONDS,
     )
     # Webhook delivery (every minute — HMAC-signed event pushes).
     scheduler.add_job(
@@ -382,6 +389,7 @@ def create_scheduler() -> BackgroundScheduler:
             trading_brief_job.build_trigger(_bt),
             id=f"{trading_brief_job.JOB_ID}_{_bt}",
             replace_existing=True,
+            misfire_grace_time=INTRADAY_MISFIRE_GRACE_SECONDS,
         )
     # T4: weekly R5c allocation decision (Monday, before the update cron).
     scheduler.add_job(
@@ -496,12 +504,14 @@ def create_scheduler() -> BackgroundScheduler:
         morning_brief_job.build_am_trigger(),
         id=morning_brief_job.JOB_ID_AM,
         replace_existing=True,
+        misfire_grace_time=INTRADAY_MISFIRE_GRACE_SECONDS,
     )
     scheduler.add_job(
         lambda: morning_brief_job.run(brief_type="midday"),
         morning_brief_job.build_pm_trigger(),
         id=morning_brief_job.JOB_ID_PM,
         replace_existing=True,
+        misfire_grace_time=INTRADAY_MISFIRE_GRACE_SECONDS,
     )
     # EOD-chain restart catch-up: a few seconds after startup, re-run any
     # close-time step the restart skipped (see catchup_missed_eod_chain).
@@ -613,10 +623,24 @@ def catchup_missed_eod_chain() -> None:
         return
     close_ok = bool((get_today_run("stock_close_sync") or {}).get("success"))
     # warm close_ok from cross-day heal: if we just caught up latest_open,
-    # todayRun may still be None before close — treat latest_open success as ok
+    # todayRun may still be None before close — treat latest_open success as ok.
+    # Before today's close on a trading day, today's close cannot exist yet;
+    # compare against the latest OPEN day strictly before today so the
+    # cross-day watchlist/mainline heal below is reachable.
     if not close_ok:
         try:
-            latest_open2 = last_open_date_on_or_before(now.date(), exchange="SSE")
+            from datetime import timedelta as _td_close
+
+            from data_sync_service.db.trade_calendar import is_trading_day as _is_td_close
+
+            _today_open_close = _is_td_close("SSE", now.date()) is True
+            _before_close = now.hour * 60 + now.minute < 17 * 60 + 5
+            ref_date = (
+                now.date() - _td_close(days=1)
+                if (_today_open_close and _before_close)
+                else now.date()
+            )
+            latest_open2 = last_open_date_on_or_before(ref_date, exchange="SSE")
             last_ok2 = get_last_success("stock_close_sync")
             m2 = str((last_ok2 or {}).get("last_ts_code") or "")
             if latest_open2 and len(m2) == 8 and m2 == latest_open2.strftime("%Y%m%d"):
@@ -627,7 +651,7 @@ def catchup_missed_eod_chain() -> None:
         return
 
     def already(job_type: str) -> bool:
-        return get_today_run(job_type) is not None
+        return bool((get_today_run(job_type) or {}).get("success"))
 
     # --- cross-day watchlist/mainline heal (any time) ---
     # Yesterday's scores/mainline should be healed at 10:00 startup, not 17:35.
@@ -735,6 +759,13 @@ def catchup_missed_eod_chain() -> None:
             paper_s3_intake_job.run()
         except Exception:  # noqa: BLE001
             logger.warning("eod chain catchup: paper_s3_intake run failed", exc_info=True)
+    # paper_trading_update cron: 17:45 — 17:50 avoids racing the normal fire.
+    if (now.hour, now.minute) >= (17, 50) and not already("paper_trading_update"):
+        logger.info("eod chain catchup: paper_trading_update missed (restart) — re-running")
+        try:
+            paper_trading_update_job.run()
+        except Exception:  # noqa: BLE001
+            logger.warning("eod chain catchup: paper_trading_update run failed", exc_info=True)
     # cn_industry_post_close_sync cron: 18:15 — 18:25 avoids the race.
     if (now.hour, now.minute) >= (18, 25) and not already("cn_industry_post_close_sync"):
         logger.info("eod chain catchup: cn_industry_post_close_sync missed (restart) — re-running")
@@ -752,6 +783,14 @@ def catchup_missed_eod_chain() -> None:
             paper_backtest_mirror_job.run()
         except Exception:  # noqa: BLE001
             logger.warning("eod chain catchup: paper_backtest_mirror run failed", exc_info=True)
+    # sleeve_etf_daily_sync cron: 17:25 — catch up before the 18:20 sleeve
+    # mirror needs today's ETF bars (17:30 guard avoids racing the normal fire).
+    if (now.hour, now.minute) >= (17, 30) and not already("sleeve_etf_daily_sync"):
+        logger.info("eod chain catchup: sleeve_etf_daily_sync missed (restart) — re-running")
+        try:
+            etf_daily_job.run()
+        except Exception:  # noqa: BLE001
+            logger.warning("eod chain catchup: sleeve_etf_daily_sync run failed", exc_info=True)
     # sleeve_paper_auto cron: 18:20 — 18:25 avoids the race; mirrors the
     # Harbor ETF parking decision into the paper book (needs today's CN
     # close data). 2026-09-14: a restart before 18:20 silently dropped the
@@ -772,6 +811,41 @@ def catchup_missed_eod_chain() -> None:
             bar_5min_job.run()
         except Exception:  # noqa: BLE001
             logger.warning("eod chain catchup: bar_5min_close run failed", exc_info=True)
+    # daily_confirm_reconcile cron: 18:55 — 19:00 guard.
+    if (now.hour, now.minute) >= (19, 0) and not already("daily_confirm_reconcile"):
+        logger.info("eod chain catchup: daily_confirm_reconcile missed (restart) — re-running")
+        try:
+            daily_confirm_reconcile_job.run()
+        except Exception:  # noqa: BLE001
+            logger.warning("eod chain catchup: daily_confirm_reconcile run failed", exc_info=True)
+    # factor_live_append cron: 19:00 — 19:05 guard.
+    if (now.hour, now.minute) >= (19, 5) and not already("factor_live_append"):
+        logger.info("eod chain catchup: factor_live_append missed (restart) — re-running")
+        try:
+            factor_live_job.run()
+        except Exception:  # noqa: BLE001
+            logger.warning("eod chain catchup: factor_live_append run failed", exc_info=True)
+    # factor_vault_refresh cron: 19:10 — 19:15 guard.
+    if (now.hour, now.minute) >= (19, 15) and not already("factor_vault_refresh"):
+        logger.info("eod chain catchup: factor_vault_refresh missed (restart) — re-running")
+        try:
+            factor_vault_job.run()
+        except Exception:  # noqa: BLE001
+            logger.warning("eod chain catchup: factor_vault_refresh run failed", exc_info=True)
+    # sgap_decay_refresh cron: 19:15 — 19:20 guard.
+    if (now.hour, now.minute) >= (19, 20) and not already("sgap_decay_refresh"):
+        logger.info("eod chain catchup: sgap_decay_refresh missed (restart) — re-running")
+        try:
+            sgap_decay_job.run()
+        except Exception:  # noqa: BLE001
+            logger.warning("eod chain catchup: sgap_decay_refresh run failed", exc_info=True)
+    # strategy_alerts_refresh cron: 19:20 — 19:25 guard.
+    if (now.hour, now.minute) >= (19, 25) and not already("strategy_alerts_refresh"):
+        logger.info("eod chain catchup: strategy_alerts_refresh missed (restart) — re-running")
+        try:
+            strategy_alerts_job.run()
+        except Exception:  # noqa: BLE001
+            logger.warning("eod chain catchup: strategy_alerts_refresh run failed", exc_info=True)
     # regime_paper_append cron: 19:25 — after factor_live (19:00) has been
     # able to warm the frozen timelines this log reads. 19:30 avoids racing
     # the normal fire. Idempotent: dates already in the CSV are skipped.

@@ -115,9 +115,31 @@ app = FastAPI(
         },
     ],
 )
+from .api.security import _allowed_public_origins  # noqa: E402
+
+# Explicit CORS allowlist: local desktop origins (any port), Tauri schemes,
+# and the allowlisted public Web origins (defaults + KARIOS_ALLOWED_ORIGINS).
+_LOCAL_ORIGIN_REGEX = (
+    r"^(?:https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?"
+    r"|tauri://[^\s/]+|karios-desktop://[^\s/]+)$"
+)
+
+
+class _DynamicOriginCORSMiddleware(CORSMiddleware):
+    """CORSMiddleware whose public allowlist reads env at request time."""
+
+    def is_allowed_origin(self, origin: str) -> bool:
+        if origin in _allowed_public_origins():
+            return True
+        return bool(
+            self.allow_origin_regex is not None and self.allow_origin_regex.fullmatch(origin)
+        )
+
+
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
+    _DynamicOriginCORSMiddleware,
+    allow_origins=sorted(_allowed_public_origins()),
+    allow_origin_regex=_LOCAL_ORIGIN_REGEX,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

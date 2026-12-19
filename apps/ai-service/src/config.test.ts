@@ -150,4 +150,106 @@ describe('ai-service /config routes', () => {
     });
     expect(resp.status).toBe(400);
   });
+
+  it('PUT /config/profiles/:id requires a new key when baseUrl changes', async () => {
+    const created = await app.request('/config/profiles', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'OpenAI custom',
+        provider: 'openai',
+        modelId: 'gpt-5.2',
+        openai: { apiKey: 'sk-old-key-1111', baseUrl: 'https://api.openai.com/v1' },
+        setActive: true,
+      }),
+    });
+    expect(created.status).toBe(200);
+    const createdJson = (await created.json()) as {
+      profiles: Array<{ id: string; openai?: { baseUrl: string | null } }>;
+    };
+    const id = createdJson.profiles[0]!.id;
+
+    // Same baseUrl: name-only update keeps the stored key.
+    const rename = await app.request(`/config/profiles/${id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'OpenAI renamed' }),
+    });
+    expect(rename.status).toBe(200);
+    const renameJson = (await rename.json()) as {
+      profiles: Array<{
+        name: string;
+        openai?: { hasKey: boolean; keyLast4: string | null; baseUrl: string | null };
+      }>;
+    };
+    expect(renameJson.profiles[0]?.name).toBe('OpenAI renamed');
+    expect(renameJson.profiles[0]?.openai?.hasKey).toBe(true);
+    expect(renameJson.profiles[0]?.openai?.keyLast4).toBe('1111');
+    expect(renameJson.profiles[0]?.openai?.baseUrl).toBe('https://api.openai.com/v1');
+
+    // Different baseUrl without a new key: rejected, old key/baseUrl intact.
+    const exfil = await app.request(`/config/profiles/${id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ openai: { baseUrl: 'https://evil.example/v1' } }),
+    });
+    expect(exfil.status).toBe(400);
+
+    const afterReject = await app.request('/config');
+    const afterRejectJson = (await afterReject.json()) as {
+      profiles: Array<{
+        openai?: { hasKey: boolean; keyLast4: string | null; baseUrl: string | null };
+      }>;
+    };
+    expect(afterRejectJson.profiles[0]?.openai?.hasKey).toBe(true);
+    expect(afterRejectJson.profiles[0]?.openai?.keyLast4).toBe('1111');
+    expect(afterRejectJson.profiles[0]?.openai?.baseUrl).toBe('https://api.openai.com/v1');
+
+    // Different baseUrl with an explicit new key: allowed and stores the new key.
+    const rotate = await app.request(`/config/profiles/${id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        openai: { baseUrl: 'https://new.example/v1', apiKey: 'sk-new-key-2222' },
+      }),
+    });
+    expect(rotate.status).toBe(200);
+    const rotateJson = (await rotate.json()) as {
+      profiles: Array<{
+        openai?: { hasKey: boolean; keyLast4: string | null; baseUrl: string | null };
+      }>;
+    };
+    expect(rotateJson.profiles[0]?.openai?.keyLast4).toBe('2222');
+    expect(rotateJson.profiles[0]?.openai?.baseUrl).toBe('https://new.example/v1');
+  });
+
+  it('PUT /config/profiles/:id clears an Ollama key when baseUrl changes', async () => {
+    const created = await app.request('/config/profiles', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Ollama',
+        provider: 'ollama',
+        modelId: 'llama3',
+        ollama: { baseUrl: 'http://127.0.0.1:11434/v1', apiKey: 'ollama-secret-1234' },
+      }),
+    });
+    expect(created.status).toBe(200);
+    const createdJson = (await created.json()) as { profiles: Array<{ id: string }> };
+    const id = createdJson.profiles[0]!.id;
+
+    const changed = await app.request(`/config/profiles/${id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ollama: { baseUrl: 'http://127.0.0.1:11435/v1' } }),
+    });
+    expect(changed.status).toBe(200);
+    const changedJson = (await changed.json()) as {
+      profiles: Array<{
+        ollama?: { hasKey: boolean; keyLast4: string | null; baseUrl: string | null };
+      }>;
+    };
+    expect(changedJson.profiles[0]?.ollama?.baseUrl).toBe('http://127.0.0.1:11435/v1');
+    expect(changedJson.profiles[0]?.ollama?.hasKey).toBe(false);
+  });
 });

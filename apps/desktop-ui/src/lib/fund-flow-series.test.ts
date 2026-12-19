@@ -37,6 +37,12 @@ describe('fund-flow-series', () => {
     expect(flowSpanWindow('3y', now).start).toBe('2023-09-11');
   });
 
+  it('uses the Shanghai calendar day for "today" near UTC midnight', () => {
+    // 2026-09-10T20:00Z is already 2026-09-11 04:00 in Asia/Shanghai.
+    const now = new Date('2026-09-10T20:00:00Z');
+    expect(flowSpanWindow('6m', now).end).toBe('2026-09-11');
+  });
+
   it('finds gateOn runs for banding', () => {
     const rows = [
       row({ date: '2026-01-01' }),
