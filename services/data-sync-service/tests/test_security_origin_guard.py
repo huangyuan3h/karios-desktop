@@ -1,9 +1,10 @@
-"""H10: local-origin guard for state-changing requests.
+"""H10: origin guard for state-changing requests.
 
 Verifies LocalOriginGuardMiddleware behavior against the real app:
-- POST from a malicious (non-local) Origin → 403, body not executed
+- POST from a malicious/untrusted Origin → 403, body not executed
 - POST without Origin (curl / desktop client) → passes through
 - POST with a local Origin (localhost / 127.0.0.1 / tauri://) → passes through
+- POST with a default or configured public Web Origin → passes through
 - GET with a malicious Origin → passes through (read-only is CORS-protected)
 """
 
@@ -17,7 +18,7 @@ from data_sync_service.main import app
 client = TestClient(app)
 
 
-def _non_local_post_origin(origin: str) -> int:
+def _post_status_for_origin(origin: str) -> int:
     resp = client.post(
         "/api/tv/screeners/sync-dummy-local-origin-guard",
         json={},
@@ -31,7 +32,22 @@ def _non_local_post_origin(origin: str) -> int:
     ["http://evil.example.com", "https://malware.test", "http://192.168.1.50:8080"],
 )
 def test_post_from_non_local_origin_rejected(origin: str) -> None:
-    assert _non_local_post_origin(origin) == 403
+    assert _post_status_for_origin(origin) == 403
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://karios.it-t.xyz",
+        "https://karios.it-t.xyz.evil.com",
+        "https://evil.karios.it-t.xyz",
+        "https://karios.it-t.xyz:8443",
+        "https://karios.it-t.xyz/some-path",
+        "https://user@karios.it-t.xyz",
+    ],
+)
+def test_post_from_spoofed_public_origin_rejected(origin: str) -> None:
+    assert _post_status_for_origin(origin) == 403
 
 
 @pytest.mark.parametrize(
@@ -46,7 +62,30 @@ def test_post_from_non_local_origin_rejected(origin: str) -> None:
     ],
 )
 def test_post_from_local_origin_allowed(origin: str) -> None:
-    assert _non_local_post_origin(origin) != 403
+    assert _post_status_for_origin(origin) != 403
+
+
+@pytest.mark.parametrize(
+    "origin",
+    ["https://karios.it-t.xyz", "https://agent.it-t.xyz"],
+)
+def test_post_from_default_public_origin_allowed(
+    origin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("KARIOS_ALLOWED_ORIGINS", raising=False)
+    assert _post_status_for_origin(origin) != 403
+
+
+def test_custom_allowed_origins_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "KARIOS_ALLOWED_ORIGINS",
+        " https://custom.example.com/ , https://second.example.com:8443 ",
+    )
+    assert _post_status_for_origin("https://custom.example.com") != 403
+    assert _post_status_for_origin("https://second.example.com:8443") != 403
+    assert _post_status_for_origin("https://karios.it-t.xyz") == 403
+    assert _post_status_for_origin("https://agent.it-t.xyz") == 403
+    assert _post_status_for_origin("https://custom.example.com.evil.com") == 403
 
 
 def test_post_without_origin_allowed() -> None:
