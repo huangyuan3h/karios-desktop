@@ -432,6 +432,30 @@ def patch_paper_exit_fill(
     return _row_to_dict(row) if row else None
 
 
+def void_unfilled_paper_trade(trade_id: str) -> bool:
+    """Delete an open paper row whose next_open entry never filled (limit-up).
+
+    Only removes rows that are still open and still flagged
+    signal_snapshot.pendingOpenFill = true, so a filled position is never
+    touched. The engine likewise records no position for an unfillable buy.
+    """
+    ensure_tables()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM paper_trades
+                WHERE id = %s
+                  AND status = 'open'
+                  AND COALESCE((signal_snapshot->>'pendingOpenFill')::boolean, false) = true
+                """,
+                (str(trade_id),),
+            )
+            deleted = cur.rowcount
+        conn.commit()
+    return bool(deleted)
+
+
 def close_paper_trade(
     *,
     trade_id: str,

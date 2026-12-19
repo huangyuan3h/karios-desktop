@@ -251,12 +251,30 @@ def try_resolve_pending_open(
         return None
     if str(snap.get("entryMode") or "") != "next_open":
         return None
+    got = _pending_open_bar(ts_code, entry_date, snap)
+    if got is None:
+        return None
+    ts, open_px, sig_close = got
+    if is_limit_up_open(ts, sig_close, open_px):
+        return None
+    return open_px
+
+
+def _pending_open_bar(
+    ts_code: str,
+    entry_date: str,
+    snap: dict[str, Any],
+) -> tuple[str, float, float | None] | None:
+    """Return (ts, fill-session open, signal close) once the fill bar exists."""
     ts = str(ts_code).strip().upper()
-    bars = fetch_ohlcv_batch_between([ts_code], entry_date[:10], entry_date[:10]).get(ts) or []
+    day = str(entry_date or "")[:10]
+    if not ts or not day:
+        return None
+    bars = fetch_ohlcv_batch_between([ts_code], day, day).get(ts) or []
     if not bars:
         # last-N may include entry_date once close_sync wrote the bar
         recent = fetch_last_ohlcv_batch([ts_code], days=5).get(ts) or []
-        bars = [b for b in recent if str(b[0])[:10] == entry_date[:10]]
+        bars = [b for b in recent if str(b[0])[:10] == day]
     if not bars:
         return None
     open_px = _f(bars[0][1])
@@ -269,6 +287,27 @@ def try_resolve_pending_open(
             sig_bars = fetch_ohlcv_batch_between([ts_code], sig_day, sig_day).get(ts) or []
             if sig_bars:
                 sig_close = _f(sig_bars[-1][4])
-    if is_limit_up_open(ts, sig_close, open_px):
-        return None
-    return open_px
+    return ts, open_px, sig_close
+
+
+def pending_open_unfillable_limit_up(
+    *,
+    ts_code: str,
+    entry_date: str,
+    signal_snapshot: dict[str, Any] | None,
+) -> bool:
+    """True when a pending next_open ENTRY opened pinned at limit-up.
+
+    The engine skips such buys, so the placeholder paper row must be voided
+    instead of staying open forever at the signal-close placeholder.
+    """
+    snap = signal_snapshot or {}
+    if not snap.get("pendingOpenFill"):
+        return False
+    if str(snap.get("entryMode") or "") != "next_open":
+        return False
+    got = _pending_open_bar(ts_code, entry_date, snap)
+    if got is None:
+        return False
+    ts, open_px, sig_close = got
+    return is_limit_up_open(ts, sig_close, open_px)

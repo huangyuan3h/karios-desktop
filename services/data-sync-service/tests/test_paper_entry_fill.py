@@ -177,3 +177,45 @@ def test_try_resolve_pending_open_rejects_limit_up_fill() -> None:
             },
         )
     assert px is None
+
+
+def test_run_update_voids_pending_entry_that_opened_limit_up() -> None:
+    """P1-2: a pending next_open entry whose fill session opened at limit-up is
+    voided (engine skips the buy) instead of lingering open at the placeholder."""
+    from unittest.mock import patch
+
+    from data_sync_service.service import paper_trading as pt_svc
+
+    pending = {
+        "id": "pend-1",
+        "symbol": "CN:600000",
+        "status": "open",
+        "source": "S3",
+        "market": "CN",
+        "entryDate": "2026-08-08",
+        "entryPrice": 10.0,
+        "signalSnapshot": {
+            "entryMode": "next_open",
+            "pendingOpenFill": True,
+            "signalDate": "2026-08-07",
+            "placeholderClose": 10.0,
+        },
+    }
+    fill_bar = {"600000.SH": [("2026-08-08", 11.0, 11.0, 11.0, 11.0, 1)]}
+    with (
+        patch.object(pt_svc.pt_db, "get_open_paper_trades", return_value=[pending]),
+        patch.object(pt_svc.pt_db, "list_pending_exit_fills", return_value=[]),
+        patch.object(pt_svc.pt_db, "void_unfilled_paper_trade", return_value=True) as void,
+        patch.object(pt_svc.pt_db, "patch_paper_entry_fill") as patch_fill,
+        patch.object(pt_svc.pt_db, "close_paper_trade") as close,
+        patch(
+            "data_sync_service.service.paper_entry_fill.fetch_ohlcv_batch_between",
+            return_value=fill_bar,
+        ),
+        patch.object(pt_svc, "fetch_last_ohlcv_batch", return_value=fill_bar),
+    ):
+        summary = pt_svc.run_update(today_iso="2026-08-08")
+    assert summary["pendingOpenVoidedLimitUp"] == 1, summary
+    void.assert_called_once_with("pend-1")
+    patch_fill.assert_not_called()
+    close.assert_not_called()

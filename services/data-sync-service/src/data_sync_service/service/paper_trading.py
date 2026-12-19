@@ -320,6 +320,7 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
 
     from data_sync_service.service.paper_entry_fill import (
         is_limit_down_close,
+        pending_open_unfillable_limit_up,
         try_resolve_pending_open,
     )
 
@@ -373,6 +374,7 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
 
     # next_open: patch placeholder entry_price once the fill bar's open lands.
     pending_fixed = 0
+    voided_ids: set[str] = set()
     for t in open_trades:
         snap = t.get("signalSnapshot") or t.get("signal_snapshot") or {}
         if not isinstance(snap, dict) or not snap.get("pendingOpenFill"):
@@ -386,6 +388,23 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
             signal_snapshot=snap,
         )
         if open_px is None:
+            # P1-2: a CN entry that opened pinned at limit-up cannot be bought;
+            # void the placeholder row (engine skips the buy) instead of
+            # leaving it open forever at the signal-close placeholder.
+            try:
+                unfillable = pending_open_unfillable_limit_up(
+                    ts_code=resolved[1],
+                    entry_date=str(t.get("entryDate") or t.get("entry_date") or ""),
+                    signal_snapshot=snap,
+                )
+                if unfillable and pt_db.void_unfilled_paper_trade(str(t.get("id") or "")):
+                    voided_ids.add(str(t.get("id") or ""))
+                    logger.info(
+                        "paper_trade pending entry voided (limit-up open): %s",
+                        t.get("symbol"),
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("paper_trade limit-up void failed for %s: %s", t.get("symbol"), exc)
             continue
         new_snap = dict(snap)
         new_snap["pendingOpenFill"] = False
@@ -404,6 +423,9 @@ def run_update(*, today_iso: str | None = None) -> dict[str, Any]:
             t["entryPrice"] = open_px
             t["signalSnapshot"] = new_snap
     summary["pendingOpenFilled"] = pending_fixed
+    summary["pendingOpenVoidedLimitUp"] = len(voided_ids)
+    if voided_ids:
+        open_trades = [t for t in open_trades if str(t.get("id") or "") not in voided_ids]
 
     # Batch-fetch latest closes for the open symbols' CN/HK ts_codes.
     ts_codes: list[str] = []
