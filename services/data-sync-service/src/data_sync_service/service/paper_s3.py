@@ -67,12 +67,10 @@ S3_MAX_POSITIONS = int(S3_CONFIG["max_positions"])
 # (2022/2023 showed the entry edge turns negative in losing streaks).
 # 2026-08-12: CN line only. 2026-09-09 (TIP-016 B): HK line added
 # (per-line books; walk-forward PASS).
-# 2026-08-12 (OPT-094): CN red-light block. The frozen S3_CONFIG does not
-# include "light_red_block" yet; live keeps the defensive red-day block ON
-# per OPT-094 and user decision (S3_LIGHT_RED_BLOCK = True), pending a separate
-# pre-registered re-freeze that writes "light_red_block": True into S3_CONFIG
-# to align with the backtest.
-S3_LIGHT_RED_BLOCK = True
+# 2026-08-12 (OPT-094): CN red-light block. Frozen in S3_CONFIG
+# ("light_red_block": True, formal refreeze 2026-12-19) so live/paper and
+# backtest share one source of truth; derive here so they cannot drift.
+S3_LIGHT_RED_BLOCK = bool(S3_CONFIG["light_red_block"])
 S3_CIRCUIT_PCT = float(S3_CONFIG["drawdown_circuit_pct"])
 S3_CIRCUIT_WINDOW_DAYS = 30
 S3_CIRCUIT_MIN_TRADES = 3

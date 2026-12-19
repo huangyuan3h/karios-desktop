@@ -63,6 +63,10 @@ S3_CONFIG: dict[str, float | int | str] = {
     "panic_cooldown_days": 2,
     # TIP-017 B (2026-09-10 固化): national-team gate — CN only.
     "national_team_gate": True,
+    # OPT-094 (2026-08) verified; formal baseline refreeze 2026-12-19:
+    # red-light days block new CN entries. Three windows identical (+0.0pt);
+    # long +15.5pt / MDD −2.7pt; holdout aligns with live/paper (0 entries).
+    "light_red_block": True,
 }
 
 WINDOWS: dict[str, tuple[str, str]] = {

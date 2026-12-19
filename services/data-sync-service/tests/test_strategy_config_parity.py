@@ -51,9 +51,12 @@ def test_paper_s3_effective_constants_match_canonical_config() -> None:
     assert paper_s3.ENTRY_STYLE_RS_MIN == S3_CONFIG["entry_style_rs_min"]
     assert paper_s3.ENTRY_STYLE_DIP_MIN == S3_CONFIG["entry_style_dip_min"]
     assert paper_s3.ENV_POSITION_SCALE == {"uptrend": 1.25, "fan": 0.75}
-    # Explicit live defensive switch pending a separate pre-registered
-    # re-freeze that writes "light_red_block": True into the frozen S3_CONFIG.
+    # OPT-094 red-light defense is part of the frozen CN baseline (2026-12-19
+    # refreeze): live derives from S3_CONFIG so there is no live-only overlay.
+    assert S3_CONFIG["light_red_block"] is True
     assert paper_s3.S3_LIGHT_RED_BLOCK is True
+    assert paper_s3.S3_LIGHT_RED_BLOCK is S3_CONFIG["light_red_block"]
+    assert "light_red_block" not in HK_S3_CONFIG
 
 
 def test_env_position_scale_parser_rejects_empty_labels() -> None:

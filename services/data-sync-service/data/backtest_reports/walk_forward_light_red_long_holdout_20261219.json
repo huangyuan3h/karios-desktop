@@ -1,0 +1,63 @@
+{
+  "generatedAt": "2026-12-19T07:24:29.771857+00:00",
+  "tag": "s3-cn-light-red-long-holdout-20261219",
+  "config": {
+    "score_threshold": 65.0,
+    "max_hold_days": 60,
+    "stop_loss_pct": -5.0,
+    "target_pnl_pct": 100.0,
+    "score_floor": 0.0,
+    "market": "CN",
+    "gates": "full",
+    "entry_mode": "next_open",
+    "trailing_stop_pct": -8.0,
+    "position_pct": 0.1,
+    "max_positions": 10,
+    "rs_rank_min": 0.5,
+    "diverging_scale": 1.0,
+    "drawdown_circuit_pct": -25.0,
+    "slippage_pct": 0.0,
+    "pyramid_trigger_pct": 2.5,
+    "pyramid_add_scale": 0.5,
+    "pyramid_max_adds": 1,
+    "exclude_boards": "300",
+    "atr_stop_mult": 2.0,
+    "atr_stop_strong_only": true,
+    "neutral_block": true,
+    "entry_style": "auto",
+    "entry_style_rs_min": 0.7,
+    "entry_style_dip_min": 3.0,
+    "max_hold_env_shorten": 45,
+    "env_position_scale": "uptrend:1.25,fan:0.75",
+    "min_avg_amount": 0.7,
+    "panic_cooldown_days": 2,
+    "national_team_gate": true,
+    "light_red_block": true
+  },
+  "results": {
+    "long": {
+      "closed": 369,
+      "winRate": 0.363,
+      "winRateCI": [
+        0.315718315296652,
+        0.4133891662719283
+      ],
+      "underpowered": null,
+      "avgNetPnlPct": 2.495,
+      "totalNetPnlPct": 93.226,
+      "maxDrawdownPct": 34.762,
+      "sharpe": 0.86
+    },
+    "holdout": {
+      "closed": 0,
+      "winRate": null,
+      "winRateCI": null,
+      "underpowered": null,
+      "avgNetPnlPct": null,
+      "totalNetPnlPct": 0.0,
+      "maxDrawdownPct": 0.0,
+      "sharpe": null
+    }
+  },
+  "baselineUsed": true
+}

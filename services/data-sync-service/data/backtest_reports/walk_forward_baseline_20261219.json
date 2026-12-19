@@ -1,0 +1,79 @@
+{
+  "generatedAt": "2026-12-19T07:20:54.686223+00:00",
+  "tag": "s3-cn-baseline-20261219-light-red",
+  "config": {
+    "score_threshold": 65.0,
+    "max_hold_days": 60,
+    "stop_loss_pct": -5.0,
+    "target_pnl_pct": 100.0,
+    "score_floor": 0.0,
+    "market": "CN",
+    "gates": "full",
+    "entry_mode": "next_open",
+    "trailing_stop_pct": -8.0,
+    "position_pct": 0.1,
+    "max_positions": 10,
+    "rs_rank_min": 0.5,
+    "diverging_scale": 1.0,
+    "drawdown_circuit_pct": -25.0,
+    "slippage_pct": 0.0,
+    "pyramid_trigger_pct": 2.5,
+    "pyramid_add_scale": 0.5,
+    "pyramid_max_adds": 1,
+    "exclude_boards": "300",
+    "atr_stop_mult": 2.0,
+    "atr_stop_strong_only": true,
+    "neutral_block": true,
+    "entry_style": "auto",
+    "entry_style_rs_min": 0.7,
+    "entry_style_dip_min": 3.0,
+    "max_hold_env_shorten": 45,
+    "env_position_scale": "uptrend:1.25,fan:0.75",
+    "min_avg_amount": 0.7,
+    "panic_cooldown_days": 2,
+    "national_team_gate": true,
+    "light_red_block": true
+  },
+  "results": {
+    "OOS2": {
+      "closed": 83,
+      "winRate": 0.446,
+      "winRateCI": [
+        0.3436112760405485,
+        0.5527517573443731
+      ],
+      "underpowered": "⚠️ underpowered n<100",
+      "avgNetPnlPct": 3.974,
+      "totalNetPnlPct": 33.802,
+      "maxDrawdownPct": 14.391,
+      "sharpe": 1.5
+    },
+    "train": {
+      "closed": 52,
+      "winRate": 0.442,
+      "winRateCI": [
+        0.3159484718858809,
+        0.5766047500848361
+      ],
+      "underpowered": "⚠️ underpowered n<100",
+      "avgNetPnlPct": 8.461,
+      "totalNetPnlPct": 38.761,
+      "maxDrawdownPct": 11.24,
+      "sharpe": 2.82
+    },
+    "valid": {
+      "closed": 16,
+      "winRate": 0.75,
+      "winRateCI": [
+        0.5050123107060135,
+        0.8981809801576265
+      ],
+      "underpowered": "⚠️ underpowered n<100",
+      "avgNetPnlPct": 23.201,
+      "totalNetPnlPct": 38.686,
+      "maxDrawdownPct": 8.881,
+      "sharpe": 3.2
+    }
+  },
+  "baselineUsed": true
+}

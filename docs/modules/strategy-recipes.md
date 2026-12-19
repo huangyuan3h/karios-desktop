@@ -15,7 +15,7 @@
 
 - **配置真值**：`scripts/run_walk_forward.py:41-115`（`S3_CONFIG`，Timeline 与 walk-forward 同源；`api/backtest_routes.py:1004` 导入）。
   只跑 CN；`strategy != "harbor"` 时才叠 HK 腿（`backtest_routes.py:1010-1032`）。
-- **`S3_CONFIG` 全表（2026-09-17 生效）**：
+- **`S3_CONFIG` 全表（2026-12-19 生效）**：
 
 | 字段 | 值 | 说明 |
 |---|---|---|
@@ -35,6 +35,7 @@
 | `panic_cooldown_days` | 2 | 恐慌日后 2 日禁开 |
 | `drawdown_circuit_pct` | −25.0 | 组合回撤熔断 |
 | `national_team_gate` | True | 沪深300<MA200 且 4-ETF 份额 20 日 Δ≤0 时暂停开仓（TIP-017B） |
+| `light_red_block` | True | 红灯日禁止新开 CN 仓（OPT-094；2026-12-19 正式重冻入 `S3_CONFIG`，仅 CN） |
 | `exclude_boards` / `min_avg_amount` | `"300"` / 0.7 | 排除创业板；60 日均额 ≥0.7 亿 |
 | `pyramid_*` | 2.5 / 0.5 / 1 | 浮盈 2.5% 加一次半仓（每腿一次） |
 | `slippage_pct` | **0.0** | 成本单源 = `paper_cost_model`（CN 静态 32.28bp 往返；引擎/paper 另按成交价套 1-tick 滑点下限，勿双计） |
@@ -47,7 +48,9 @@
 - **出场优先级**：`stop_hit > target_hit > score_floor > pool_exit > max_hold`，trail 用收盘峰值回撤（`paper_trading.py:641-699`）。
 - **现金约束**：总名义 ≤100%。
 - **外闸**：panic / drawdown circuit / neutral_block / national_team_gate。
-  - `light_red_block` **尚未写入冻结 `S3_CONFIG`**；实盘按 OPT-094 与用户决定保留红灯日禁开防守规则（`S3_LIGHT_RED_BLOCK = True`，不再由 `S3_CONFIG` 派生），待后续单独走预注册重冻基线把 `"light_red_block": True` 正式写入 `S3_CONFIG` 对齐回测。
+  - `light_red_block` 已写入冻结 `S3_CONFIG`（`True`，仅 CN；2026-12-19 重冻基线
+    `s3-cn-baseline-20261219-light-red`）。paper/live 直接派生
+    `S3_LIGHT_RED_BLOCK = bool(S3_CONFIG["light_red_block"])`，不再有 live-only overlay。
   ⚠️ `service/execution_gate.py`（ATTACK/WEAK_ATTACK/HOLD_ONLY/DEFEND）**不是** S-3 下单闸（仅 dashboard 展示，`dashboard.py:122`）。
 
 ### 0.2 卫星引擎（星港/双子星/星舰的进攻腿）
