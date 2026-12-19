@@ -95,9 +95,8 @@ def test_build_s3_candidates_blocks_weak_regime() -> None:
 
 
 def test_build_s3_candidates_blocks_red_light_by_default() -> None:
-    """Live keeps the OPT-094 red-light defence ON (S3_LIGHT_RED_BLOCK=True)
-    until a dedicated pre-registered re-freeze writes ``light_red_block``
-    into the frozen S3_CONFIG."""
+    """Live/paper and backtest both block red-light days (OPT-094; frozen in
+    S3_CONFIG ``light_red_block=True`` since the 2026-12-19 refreeze)."""
     assert paper_s3.S3_LIGHT_RED_BLOCK is True
     with _patch_day_gates():
         paper_s3._load_today_scores.return_value = {CN_A: 90.0}
