@@ -9,9 +9,10 @@ not write settings, logs, or orders.
 from __future__ import annotations
 
 import csv
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 BOOK = "homeport_m30"
 REVIEWS = ("2026-12-15", "2027-02-15", "2027-05-15")
@@ -217,6 +218,7 @@ def assess_close_chain(
     paper_date: str | None,
     chain: dict[str, Any],
     choice_date: str | None = None,
+    paper_ledger: Any = None,
 ) -> dict[str, Any]:
     """Fill the close-chain checks plus the scoreboard staleness check.
 
@@ -233,8 +235,15 @@ def assess_close_chain(
     panel = chain.get("panel") if isinstance(chain.get("panel"), dict) else None
     pool = chain.get("pool") if isinstance(chain.get("pool"), dict) else None
     expected_paper = as_of if schedule.get("paperDue", True) else previous
+    paper_sessions = (
+        sessions
+        if schedule.get("paperDue", True)
+        else [session for session in sessions if session <= previous]
+    )
     scoreboard_ref = max([d for d in (paper_date, expected_paper) if d], default=None)
     scoreboard = _scoreboard_check(choice_date, scoreboard_ref)
+    ledger_fact = paper_ledger if paper_ledger is not None else chain.get("paper_ledger")
+    paper_ledger_check = _paper_ledger_check(ledger_fact, paper_sessions, expected_paper)
     health = {
         "panel1430": _panel_check(
             as_of,
@@ -248,16 +257,16 @@ def assess_close_chain(
             bool(chain.get("parking_aligned")),
             parking_due=bool(schedule.get("parkingDue", True)),
         ),
-        "paperLog": _paper_check(
-            paper_date,
-            sessions
-            if schedule.get("paperDue", True)
-            else [session for session in sessions if session <= previous],
-            expected_paper,
-        ),
+        "paperLog": _paper_check(paper_date, paper_sessions, expected_paper),
+        "paperLedger": paper_ledger_check,
         "scoreboard": scoreboard,
     }
-    health["warnings"] = [] if scoreboard.get("ok") else [str(scoreboard.get("detail"))]
+    warnings: list[str] = []
+    if not scoreboard.get("ok"):
+        warnings.append(str(scoreboard.get("detail")))
+    if paper_ledger_check.get("stale"):
+        warnings.append(str(paper_ledger_check.get("detail")))
+    health["warnings"] = warnings
     return health
 
 
@@ -267,6 +276,7 @@ def read_close_chain(as_of: str) -> dict[str, Any]:
         "panel": _panel_snapshot(),
         "pool": _pool_snapshot(as_of),
         "parking_aligned": _parking_aligned(as_of),
+        "paper_ledger": _paper_ledger_snapshot(),
     }
 
 
@@ -369,6 +379,63 @@ def _paper_check(paper_date: str | None, sessions: list[str], as_of: str) -> dic
     return {"ok": True, "detail": f"paper_log 最后 {paper_date}", "date": paper_date}
 
 
+def _paper_ledger_check(ledger: Any, sessions: list[str], as_of: str) -> dict[str, Any]:
+    """Freshness of the automated S-3 / S3HK / Harbor parking paper ledger.
+
+    Unknown/empty DB facts are skipped (ok, no warning) so tests and a cold DB
+    never look like a stale ledger or change order freshness.
+    """
+    info = ledger if isinstance(ledger, dict) else {"date": ledger}
+    date_value = _iso_date(
+        info.get("date")
+        or info.get("ledgerDate")
+        or info.get("jobDate")
+        or info.get("updatedAt")
+        or info.get("updated_at")
+    )
+    ledger_date = _iso_date(info.get("ledgerDate"))
+    job_date = _iso_date(info.get("jobDate"))
+    base = {
+        "date": date_value,
+        "expectedDate": as_of,
+        "ledgerDate": ledger_date,
+        "jobDate": job_date,
+        "stale": False,
+    }
+    if not date_value:
+        return {
+            **base,
+            "ok": True,
+            "skipped": True,
+            "detail": "自动 paper_trades 账本无记录（跳过检查）",
+        }
+    if not sessions:
+        return {
+            **base,
+            "ok": True,
+            "skipped": True,
+            "detail": f"自动 paper_trades 账本最后 {date_value}（无收盘日可比较）",
+        }
+    lag = session_lag(date_value, sessions)
+    if lag is not None and lag > STALE_AFTER:
+        return {
+            **base,
+            "ok": False,
+            "stale": True,
+            "skipped": False,
+            "detail": (
+                f"自动 paper_trades 账本落后最近收盘日 {lag} 个交易日"
+                f"（最后 {date_value}，收盘 {as_of}）"
+            ),
+        }
+    return {
+        **base,
+        "ok": True,
+        "skipped": False,
+        "detail": f"自动 paper_trades 账本最后 {date_value}",
+    }
+
+
 def _scoreboard_check(choice_date: str | None, reference: str | None) -> dict[str, Any]:
     """Staleness check for choice_paper_log (the live/harbor scoreboard)."""
     ref = str(reference)[:10] if reference else None
@@ -452,6 +519,70 @@ def _parking_aligned(as_of: str) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return bool(isinstance(recon, dict) and recon.get("ok"))
+
+
+def _paper_ledger_snapshot() -> dict[str, Any] | None:
+    ledger_date = _paper_trades_activity_date()
+    job_date = _paper_update_job_date()
+    dates = [d for d in (ledger_date, job_date) if d]
+    if not dates:
+        return None
+    return {
+        "date": max(dates),
+        "ledgerDate": ledger_date,
+        "jobDate": job_date,
+    }
+
+
+def _paper_trades_activity_date() -> str | None:
+    try:
+        from data_sync_service.db import get_connection
+
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT MAX(updated_at), MAX(created_at) FROM paper_trades "
+                    "WHERE source IN ('S3', 'S3HK')"
+                )
+                row = cur.fetchone()
+    except Exception:  # noqa: BLE001 — health surface must not break the book
+        return None
+    if not row:
+        return None
+    dates = [_iso_date(value) for value in row if value is not None]
+    dates = [value for value in dates if value]
+    return max(dates) if dates else None
+
+
+def _paper_update_job_date() -> str | None:
+    try:
+        from data_sync_service.db.sync_job_record import get_last_success
+
+        record = get_last_success("paper_trading_update")
+    except Exception:  # noqa: BLE001
+        return None
+    if not record:
+        return None
+    return _iso_date(record.get("sync_at"))
+
+
+def _iso_date(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            text = value[:10]
+            return text or None
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(ZoneInfo("Asia/Shanghai"))
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value)[:10]
+    return text or None
 
 
 def _tagged_orders(

@@ -84,6 +84,31 @@ def _timeline(start: str, end: str, strategy: str) -> pd.DataFrame:
     )
 
 
+def _target_for_state(state: object) -> str | None:
+    if state == "bull":
+        return "starship_robust"
+    if state == "bear":
+        return "starport"
+    return None
+
+
+def _turnover(prev_target: str | None, target: str | None) -> float:
+    """One-way turnover (0..1) between the two mutually exclusive sleeves."""
+    if not prev_target or not target or prev_target == target:
+        return 0.0
+    return 1.0
+
+
+def _daily_return(series: pd.Series, pos: int) -> float:
+    if pos <= 0:
+        return 0.0
+    a = series.iloc[pos]
+    b = series.iloc[pos - 1]
+    if b and np.isfinite(a) and np.isfinite(b):
+        return float(a / b - 1.0)
+    return 0.0
+
+
 def append_paper_log(
     log_path: Path | str,
     *,
@@ -96,6 +121,10 @@ def append_paper_log(
     Idempotent: dates already in the file are skipped, and a second call
     appends nothing. ``load_index`` / ``load_timeline`` default to the frozen
     readers. This function does not write settings or place orders.
+
+    Calendar -> target is causal: the month-end state decided at close of day T
+    applies to day T+1's return, never day T's return. A full switch between
+    the two sleeves deducts one-way turnover (1.0) * ``COST`` (10bp).
     """
     index_fn = load_index or _index
     timeline_fn = load_timeline or _timeline
@@ -113,7 +142,7 @@ def append_paper_log(
     nav = float(log.nav.iloc[-1])
     m30_nav = float(log.m30_nav.iloc[-1])
     h2a25_nav = float(log.h2a25_nav.iloc[-1]) if "h2a25_nav" in log.columns else 1.0
-    prev_target = log.target.iloc[-1]
+    prev_target = str(log.target.iloc[-1])
     summary = {
         "appended": 0,
         "nav": nav,
@@ -124,50 +153,44 @@ def append_paper_log(
     if pd.Timestamp(start) > asof_ts:
         return summary
 
-    # One timeline for the window (the month-end target at asof). Switch cost
-    # is applied inside the day loop when the month changes. Same math as the CLI.
+    # State/decision history is loaded far enough back to see the prior
+    # month-end; the lagged effective state for day d is the state decided at
+    # the close of the previous trading session.
     lookback = (asof_ts - pd.Timedelta(days=500)).strftime("%Y-%m-%d")
-    idx_now = index_fn(lookback, end)
-    state_now = _month_target(_states(idx_now), idx_now.index).iloc[-1]
-    target = "starship_robust" if state_now == "bull" else "starport"
-    nav_s = timeline_fn(start, end, target)
+    idx_full = index_fn(lookback, end).sort_index()
+    decision_states = _month_target(_states(idx_full), idx_full.index)
+    effective_states = decision_states.shift(1)
+    idx2 = idx_full.loc[(idx_full.index >= pd.Timestamp(start)) & (idx_full.index <= asof_ts)]
+
     nav_m = timeline_fn(start, end, "homeport_m30")
-    nav_h = timeline_fn(start, end, "starship_robust")
-    idx2 = index_fn(start, end)
-    st2 = _states(
-        index_fn((pd.Timestamp(start) - pd.Timedelta(days=500)).strftime("%Y-%m-%d"), end)
-    )
-    tg2 = _month_target(st2, idx2.index)
+    nav_h2 = timeline_fn(start, end, "starship_robust")
+    nav_starport = timeline_fn(start, end, "starport")
+    nav_by_target = {
+        "starport": nav_starport["nav"].reindex(idx2.index).ffill(),
+        "starship_robust": nav_h2["nav"].reindex(idx2.index).ffill(),
+    }
+    if prev_target not in nav_by_target:
+        prev_target = "starport"
     m30 = nav_m["nav"].reindex(idx2.index).ffill()
-    h2a25 = nav_h["nav"].reindex(idx2.index).ffill()
-    target_nav = nav_s["nav"].reindex(idx2.index).ffill()
+    h2a25 = nav_h2["nav"].reindex(idx2.index).ffill()
 
     rows = []
-    for d in idx2.index:
+    for pos, d in enumerate(idx2.index):
         if d <= last:
             continue
-        state_d = tg2.loc[d]
-        tgt = "starship_robust" if state_d == "bull" else "starport"
-        r = 0.0
-        pos = target_nav.index.get_loc(d)
-        if pos > 0:
-            a, b = target_nav.iloc[pos], target_nav.iloc[pos - 1]
-            if b and np.isfinite(a) and np.isfinite(b):
-                r = a / b - 1.0
-        m_pos = m30.index.get_loc(d)
-        mr = 0.0
-        if m_pos > 0:
-            a, b = m30.iloc[m_pos], m30.iloc[m_pos - 1]
-            if b and np.isfinite(a) and np.isfinite(b):
-                mr = a / b - 1.0
-        h_pos = h2a25.index.get_loc(d)
-        hr = 0.0
-        if h_pos > 0:
-            a, b = h2a25.iloc[h_pos], h2a25.iloc[h_pos - 1]
-            if b and np.isfinite(a) and np.isfinite(b):
-                hr = a / b - 1.0
-        switch = int(d.month != pd.Timestamp(last).month and tgt != prev_target)
-        r_net = r - (COST if switch else 0.0)
+        effective_state = effective_states.get(d)
+        tgt = _target_for_state(effective_state)
+        if tgt is None:
+            tgt = prev_target
+            state_d = "bull" if tgt == "starship_robust" else "bear"
+        else:
+            state_d = str(effective_state)
+        r = _daily_return(nav_by_target[tgt], pos)
+        mr = _daily_return(m30, pos)
+        hr = _daily_return(h2a25, pos)
+        switch = int(tgt != prev_target)
+        cost = _turnover(prev_target, tgt) * COST
+        r_net = r - cost
         nav *= 1.0 + r_net
         m30_nav *= 1.0 + mr
         h2a25_nav *= 1.0 + hr
