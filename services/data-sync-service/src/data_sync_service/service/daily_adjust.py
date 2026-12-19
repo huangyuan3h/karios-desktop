@@ -72,8 +72,23 @@ def load_live_sleeve(day: str) -> dict[str, Any]:
         }
 
 
+def _num(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _sleeve_lines(sleeve: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
-    """Harbor/homeport: (lines, adjustments) from the Live sleeve payload."""
+    """Harbor/homeport: (lines, adjustments) from the Live sleeve payload.
+
+    Each adjustment is tagged ``leg="harbor_parking"`` and carries ``pct``
+    (% of total assets for the trade) + ``px`` (raw/tradable close when the
+    sleeve exposes it, else the pick close) so the operator book can size
+    lots. Existing fields (conditional/pendingOpenSell/to/reason) are kept.
+    """
     action = str(sleeve.get("action") or "NONE").upper()
     symbol = str(sleeve.get("symbol") or "").upper()
     message = str(sleeve.get("message") or "")
@@ -83,7 +98,85 @@ def _sleeve_lines(sleeve: dict[str, Any]) -> tuple[list[str], list[dict[str, Any
     lines: list[str] = []
     adjustments: list[dict[str, Any]] = []
 
-    def _adj(side: str, sym: str, reason: str, *, to: str = "", hint_text: str = "") -> None:
+    pick_info = sleeve.get("pick") if isinstance(sleeve.get("pick"), dict) else {}
+    pick_symbol = str(pick_info.get("symbol") or "").upper()
+    position_pct = _num(sleeve.get("positionPct"))
+    holding = sleeve.get("holding") if isinstance(sleeve.get("holding"), dict) else {}
+    if position_pct is None and holding:
+        position_pct = _num(holding.get("positionPct"))
+    idle_pct = _num(sleeve.get("idlePct"))
+    park_pct = _num(sleeve.get("parkPct"))
+    sleeve_px = _num(sleeve.get("px") or sleeve.get("lastClose") or sleeve.get("price"))
+
+    def _held_pct() -> float | None:
+        if position_pct is not None and position_pct > 0:
+            return position_pct
+        if park_pct is not None and park_pct > 0:
+            return park_pct
+        return None
+
+    def _park_entry_pct() -> float | None:
+        # Full park entry sizes at the idle cash share of total; a rotation
+        # reuses the held leg (+ idle) so parkPct is the right target.
+        if action == "ROTATE":
+            if park_pct is not None and park_pct > 0:
+                return park_pct
+        if idle_pct is not None and idle_pct > 0:
+            return idle_pct
+        if park_pct is not None and park_pct > 0:
+            return park_pct
+        return None
+
+    def _px_for(sym: str) -> float | None:
+        s = str(sym or "").upper()
+        if not s:
+            return None
+        if pick_symbol and s == pick_symbol:
+            val = _num(
+                pick_info.get("close")
+                or pick_info.get("px")
+                or pick_info.get("price")
+                or pick_info.get("lastClose")
+            )
+            if val is not None and val > 0:
+                return val
+        if holding:
+            hs = str(holding.get("symbol") or sleeve.get("symbol") or "").upper()
+            if hs == s:
+                val = _num(
+                    holding.get("lastClose")
+                    or holding.get("close")
+                    or holding.get("px")
+                    or holding.get("price")
+                )
+                if val is not None and val > 0:
+                    return val
+        if s == str(sleeve.get("symbol") or "").upper():
+            if sleeve_px is not None and sleeve_px > 0:
+                return sleeve_px
+        for key in ("holdings", "multiAssetHoldings"):
+            for row in sleeve.get(key) or []:
+                if not isinstance(row, dict):
+                    continue
+                if str(row.get("symbol") or "").upper() != s:
+                    continue
+                val = _num(
+                    row.get("lastClose") or row.get("close") or row.get("px") or row.get("price")
+                )
+                if val is not None and val > 0:
+                    return val
+        return sleeve_px if s == symbol and sleeve_px is not None else None
+
+    def _adj(
+        side: str,
+        sym: str,
+        reason: str,
+        *,
+        to: str = "",
+        hint_text: str = "",
+        pct: float | None = None,
+        px: float | None = None,
+    ) -> None:
         adjustments.append(
             {
                 "symbol": sym,
@@ -93,6 +186,9 @@ def _sleeve_lines(sleeve: dict[str, Any]) -> tuple[list[str], list[dict[str, Any
                 "signalDate": signal_date,
                 "pendingOpenSell": pending,
                 "executeHint": hint_text or hint,
+                "leg": "harbor_parking",
+                "pct": pct,
+                "px": px,
             }
         )
 
@@ -106,24 +202,62 @@ def _sleeve_lines(sleeve: dict[str, Any]) -> tuple[list[str], list[dict[str, Any
         reason_core = reason_core or "停车腿退出"
         tail = f"（信号日 {signal_date}）" if pending and signal_date else ""
         lines.append(f"卖出：{sym} → 逆回购（{reason_core}）· {hint_text}{tail}")
-        _adj("SELL", sym, reason_core, to="逆回购", hint_text=hint_text)
+        _adj(
+            "SELL",
+            sym,
+            reason_core,
+            to="逆回购",
+            hint_text=hint_text,
+            pct=_held_pct(),
+            px=_px_for(sym),
+        )
     elif action == "ROTATE":
         sym = symbol or "停车 ETF"
         pick = (sleeve.get("pick") or {}).get("symbol") or (sleeve.get("pick") or {}).get("key")
         lines.append(f"轮动：{message or f'卖出 {sym} → {pick}'}（{hint or '次日开盘执行轮动'}）")
-        _adj("SELL", sym, message or "停车轮动", to=str(pick or ""), hint_text=hint)
+        _adj(
+            "SELL",
+            sym,
+            message or "停车轮动",
+            to=str(pick or ""),
+            hint_text=hint,
+            pct=_held_pct(),
+            px=_px_for(sym),
+        )
         if pick:
-            _adj("BUY", str(pick), f"停车轮动买入 {pick}", hint_text=hint)
+            _adj(
+                "BUY",
+                str(pick),
+                f"停车轮动买入 {pick}",
+                hint_text=hint,
+                pct=_park_entry_pct(),
+                px=_px_for(str(pick)),
+            )
     elif action == "SELL_TO_A_SHARE":
         sym = symbol or "停车 ETF"
         lines.append(f"卖出：{sym} → 股票篮（{message or '停车场让位股票核心'}；{hint}）")
-        _adj("SELL", sym, message or "停车场让位股票核心", to="股票篮", hint_text=hint)
+        _adj(
+            "SELL",
+            sym,
+            message or "停车场让位股票核心",
+            to="股票篮",
+            hint_text=hint,
+            pct=_held_pct(),
+            px=_px_for(sym),
+        )
     elif action == "BUY":
         sym = symbol or str((sleeve.get("pick") or {}).get("symbol") or "")
         lines.append(
             f"买入：{sym}（{message or '闲置现金停入停车 ETF'}；{hint or '次日开盘买入'}）"
         )
-        _adj("BUY", sym, message or "闲置现金停车", hint_text=hint)
+        _adj(
+            "BUY",
+            sym,
+            message or "闲置现金停车",
+            hint_text=hint,
+            pct=_park_entry_pct(),
+            px=_px_for(sym),
+        )
     elif action == "HOLD":
         pick = (sleeve.get("pick") or {}).get("symbol") or (sleeve.get("pick") or {}).get("key")
         warn_pre = sleeve.get("intradayWarn") or {}
@@ -139,7 +273,14 @@ def _sleeve_lines(sleeve: dict[str, Any]) -> tuple[list[str], list[dict[str, Any
                 f"卖出：{symbol or '停车 ETF'} → 逆回购（{message or '峰值回撤触发'}；"
                 f"{hint or '待开盘执行'}）"
             ]
-            _adj("SELL", symbol or "停车 ETF", message or "峰值回撤触发", to="逆回购")
+            _adj(
+                "SELL",
+                symbol or "停车 ETF",
+                message or "峰值回撤触发",
+                to="逆回购",
+                pct=_held_pct(),
+                px=_px_for(symbol or "停车 ETF"),
+            )
     else:  # NONE / DONT_BUY
         if message:
             lines.append(message)
@@ -151,6 +292,9 @@ def _sleeve_lines(sleeve: dict[str, Any]) -> tuple[list[str], list[dict[str, Any
         warn_hint = str(warn.get("executeHint") or "若收盘仍低于门槛价 → 明日开盘卖出转逆回购")
         lines.append(f"{warn.get('message') or f'{warn_sym}现价触线'}")
         lines.append(warn_hint)
+        warn_px = _num(warn.get("px"))
+        if warn_px is None or warn_px <= 0:
+            warn_px = _px_for(warn_sym)
         adjustments.append(
             {
                 "symbol": warn_sym,
@@ -161,7 +305,9 @@ def _sleeve_lines(sleeve: dict[str, Any]) -> tuple[list[str], list[dict[str, Any
                 "signalDate": str(warn.get("tradeDate") or ""),
                 "pendingOpenSell": False,
                 "executeHint": warn_hint,
-                "px": warn.get("px"),
+                "leg": "harbor_parking",
+                "pct": _held_pct(),
+                "px": warn_px,
                 "thresholdPx": warn.get("thresholdPx"),
                 "peak": warn.get("peak"),
                 "drawdownPct": warn.get("drawdownPct"),

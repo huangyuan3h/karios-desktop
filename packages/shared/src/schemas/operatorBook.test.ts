@@ -56,6 +56,52 @@ describe('OperatorBookSchema', () => {
     });
   });
 
+  it('parses M30 leg/px fields and still accepts legacy orders without them', () => {
+    const out = OperatorBookSchema.parse({
+      ok: true,
+      book: 'homeport_m30',
+      asOf: '2026-12-10',
+      fresh: true,
+      idleReason: null,
+      orders: [
+        {
+          symbol: 'ETF:511260',
+          side: 'BUY',
+          pct: 3,
+          lots: 300,
+          deadline: '月频再平衡',
+          reasonCode: 'b3_rebalance',
+          leg: 'b3_bond',
+          px: 135.9,
+        },
+        {
+          symbol: 'CN:600519',
+          side: 'SELL',
+          pct: 7,
+          lots: 100,
+          deadline: '次日开盘卖出',
+          reasonCode: 's3_exit',
+          leg: 's3_stock',
+          px: null,
+        },
+        {
+          symbol: 'ETF:513350',
+          side: 'SELL',
+          pct: null,
+          lots: null,
+          deadline: '次日开盘卖出',
+          reasonCode: 'parking_trail_exit',
+        },
+      ],
+      scoreboard,
+      nextReview: '2026-12-15',
+      health,
+    });
+    expect(out.orders.map((o) => o.leg)).toEqual(['b3_bond', 's3_stock', undefined]);
+    expect(out.orders[0].px).toBe(135.9);
+    expect(out.orders[2].px).toBeUndefined();
+  });
+
   it('parses real backend payload with scoreboard health, warnings and freshness', () => {
     const out = OperatorBookSchema.parse({
       ok: true,
