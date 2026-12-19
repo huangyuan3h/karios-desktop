@@ -234,6 +234,19 @@ def test_sync_jobs_aggregate(monkeypatch) -> None:
     assert body["watchlistAutomation"] == {"runId": "r1"}
 
 
+def test_sync_jobs_catalog_lists_catchup_and_core_paper_jobs() -> None:
+    assert "close_sync_catchup" in sr.SYNC_JOB_TYPES
+    assert "stock_close_catchup" not in sr.SYNC_JOB_TYPES
+    for job in (
+        "paper_trading_update",
+        "paper_trading_intake",
+        "paper_s3_intake_CN",
+        "paper_s3_intake_HK",
+        "backtest_paper_recon",
+    ):
+        assert job in sr.SYNC_JOB_TYPES
+
+
 def test_sync_jobs_aggregate_errors(monkeypatch) -> None:
     from data_sync_service.db import sync_job_record as sjr
     from data_sync_service.db import watchlist_automation as wa

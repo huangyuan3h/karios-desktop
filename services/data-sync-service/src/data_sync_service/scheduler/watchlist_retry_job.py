@@ -53,14 +53,25 @@ def run() -> None:
             return
     except Exception:  # noqa: BLE001
         pass
+    cn_applied = False
     try:
         from data_sync_service.db.watchlist_automation import automation_applied_on
 
-        if automation_applied_on(day):
-            insert_record(JOB_ID, success=True, error_message="already applied — skip")
-            return
+        cn_applied = bool(automation_applied_on(day))
     except Exception:  # noqa: BLE001
-        pass
+        cn_applied = False
+    if cn_applied:
+        # CN pool is done, but the HK line can still be behind if hk_daily bars
+        # landed after the 17:30 scoring pass. Check HK completeness separately.
+        from data_sync_service.scheduler.watchlist_automation_job import (
+            trigger_hk_catchup_if_needed,
+        )
+
+        hk = trigger_hk_catchup_if_needed()
+        msg = "already applied — HK catch-up" if hk.get("needed") else "already applied — skip"
+        insert_record(JOB_ID, success=True, error_message=msg)
+        logger.info("watchlist retry skip/check for %s: %s (%s)", day, msg, hk)
+        return
     close_ok = bool((get_today_run("stock_close_sync") or {}).get("success")) or bool(
         (get_today_run("close_sync") or {}).get("success")
     )

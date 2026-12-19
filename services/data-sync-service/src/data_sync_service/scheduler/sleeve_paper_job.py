@@ -12,7 +12,7 @@ Rule: B11 `docs/backtests/stable/etf-parking-baseline-2026-09-13.md`.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import date
 
 from apscheduler.triggers.cron import CronTrigger
 
@@ -31,8 +31,38 @@ def build_trigger() -> CronTrigger:
     return CronTrigger.from_crontab(CRON_EXPRESSION, timezone=TIMEZONE)
 
 
+def is_trading_day(exchange: str, cal_date: date) -> bool | None:
+    """Lazy wrapper so tests can patch either this symbol or the DB helper."""
+    from data_sync_service.db.trade_calendar import is_trading_day as _is_trading_day
+
+    return _is_trading_day(exchange, cal_date)
+
+
 def run() -> None:
-    day = datetime.now(tz=UTC).date().isoformat()
+    from data_sync_service.service.multi_asset_sleeve import sleeve_etf_bars_landed
+    from data_sync_service.service.trade_calendar_utils import shanghai_today
+
+    today = shanghai_today()
+    day = today.isoformat()
+    try:
+        trading_flag = is_trading_day("SSE", today)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sleeve_paper_auto trading-day check failed: %s", exc)
+        trading_flag = None
+    if trading_flag is not True:
+        insert_record(JOB_ID, success=True, error_message="not a trading day — skip")
+        logger.info("sleeve_paper_auto skipped %s: not a trading day", day)
+        return
+    try:
+        bars_landed = sleeve_etf_bars_landed(day)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sleeve_paper_auto ETF freshness check failed: %s", exc)
+        bars_landed = False
+    if not bars_landed:
+        msg = f"ETF bars not landed for {day} — skip"
+        insert_record(JOB_ID, success=False, error_message=msg)
+        logger.warning("sleeve_paper_auto skipped %s: ETF bars not landed", day)
+        return
     try:
         out = apply_sleeve_to_paper(day=day)
     except Exception as exc:  # noqa: BLE001

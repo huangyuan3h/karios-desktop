@@ -16,7 +16,7 @@ Idempotent on (symbol, entry_date, side) — re-running the same day is a no-op.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from apscheduler.triggers.cron import CronTrigger
 
@@ -42,6 +42,31 @@ def _today_iso_utc() -> str:
     return datetime.now(tz=UTC).date().isoformat()
 
 
+def is_trading_day(exchange: str, cal_date: date) -> bool | None:
+    """Lazy wrapper so tests can patch this symbol or the DB helper."""
+    from data_sync_service.db.trade_calendar import is_trading_day as _is_trading_day
+
+    return _is_trading_day(exchange, cal_date)
+
+
+def _market_trading_flag(market: str, day_iso: str) -> bool | None:
+    """True/False from the exchange calendar; None when unavailable."""
+    try:
+        day = date.fromisoformat(day_iso[:10])
+    except ValueError:
+        return None
+    exchanges = ("HKEX", "HK") if market == "HK" else ("SSE",)
+    for exchange in exchanges:
+        try:
+            flag = is_trading_day(exchange, day)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("paper_s3_intake trading-day check failed (%s): %s", exchange, exc)
+            return None
+        if flag is not None:
+            return flag
+    return None
+
+
 def _close_sync_ready() -> bool:
     for alias in CLOSE_JOB_ALIASES:
         rec = get_today_run(alias)
@@ -60,38 +85,59 @@ def _watchlist_applied(today: str) -> bool:
         return False
 
 
+def intake_market_succeeded_today(market: str) -> bool:
+    rec = get_today_run(f"{JOB_ID}_{market}")
+    return bool((rec or {}).get("success"))
+
+
 def intake_succeeded_today() -> bool:
     """True only when both markets have a successful intake run today."""
     for market in MARKETS:
-        rec = get_today_run(f"{JOB_ID}_{market}")
-        if not bool((rec or {}).get("success")):
+        if not intake_market_succeeded_today(market):
             return False
     return True
 
 
-def run() -> None:
+def _run_markets(markets: tuple[str, ...], *, record_not_ready: bool = True) -> dict[str, object]:
     today = _today_iso_utc()
+    active: list[str] = []
+    for market in markets:
+        if _market_trading_flag(market, today) is False:
+            insert_record(
+                f"{JOB_ID}_{market}",
+                success=True,
+                error_message="not a trading day — skip",
+            )
+            logger.info("paper_s3_intake[%s] skipped %s: not a trading day", market, today)
+            continue
+        active.append(market)
+    if not active:
+        return {"ok": True, "skipped": "not_trading_day", "ran": False, "markets": []}
+
     close_ok = _close_sync_ready()
     watchlist_ok = _watchlist_applied(today)
     if not (close_ok and watchlist_ok):
         # Never score S-3 on stale/missing bars or pre-close scores. Record a
         # non-success row (the watchdog / catch-up treats it as missing) and
         # wait for the applied-watchlist trigger or later retry.
-        for market in MARKETS:
-            insert_record(
-                f"{JOB_ID}_{market}",
-                success=False,
-                error_message=SKIP_NOT_READY,
-            )
+        if record_not_ready:
+            for market in active:
+                insert_record(
+                    f"{JOB_ID}_{market}",
+                    success=False,
+                    error_message=SKIP_NOT_READY,
+                )
         logger.warning(
-            "paper_s3_intake skipped %s: close_sync_ready=%s watchlist_applied=%s",
+            "paper_s3_intake skipped %s: close_sync_ready=%s watchlist_applied=%s markets=%s",
             today,
             close_ok,
             watchlist_ok,
+            active,
         )
-        return
+        return {"ok": False, "skipped": SKIP_NOT_READY, "ran": False, "markets": active}
 
-    for market in MARKETS:
+    ran = False
+    for market in active:
         try:
             summary = run_intake_s3(trade_date=today, market=market)
         except Exception as exc:  # noqa: BLE001
@@ -107,6 +153,7 @@ def run() -> None:
             continue
 
         insert_record(f"{JOB_ID}_{market}", success=True)
+        ran = True
         logger.info(
             "paper_s3_intake[%s] ok: %s -> %d candidates, %d inserted, %d skipped (%s)",
             market,
@@ -116,3 +163,18 @@ def run() -> None:
             summary.get("skipped", 0),
             summary.get("skippedReasons", {}),
         )
+    return {"ok": True, "ran": ran, "markets": active}
+
+
+def run() -> None:
+    _run_markets(MARKETS)
+
+
+def run_hk(*, record_not_ready: bool = False) -> dict[str, object]:
+    """HK-only catch-up used after hk_daily bars land (does not touch CN).
+
+    By default a not-ready gate returns without inserting a failure row so the
+    ～17:30 HK sync cannot page before the 17:42 scheduled intake has even run;
+    the late watchlist retry re-runs this once close/watchlist are applied.
+    """
+    return _run_markets(("HK",), record_not_ready=record_not_ready)

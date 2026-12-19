@@ -285,6 +285,41 @@ class TestPersistQuotes:
 
 
 class TestSatelliteLiveJob:
+    @pytest.fixture(autouse=True)
+    def _within_capture_window(self, monkeypatch):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from data_sync_service.scheduler import satellite_live_job as job
+
+        monkeypatch.setattr(
+            job,
+            "_cst_now",
+            lambda: datetime(2026, 9, 21, 14, 30, tzinfo=ZoneInfo("Asia/Shanghai")),
+        )
+
+    def test_skips_outside_capture_window_unless_forced(self, monkeypatch) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from data_sync_service.scheduler import satellite_live_job as job
+
+        records: list[dict] = []
+        monkeypatch.setattr(job, "insert_record", lambda *a, **kw: records.append(kw))
+        monkeypatch.setattr("data_sync_service.db.trade_calendar.is_trading_day", lambda *a: True)
+        monkeypatch.setattr(
+            job,
+            "_cst_now",
+            lambda: datetime(2026, 9, 21, 20, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
+        )
+        monkeypatch.setattr(
+            "data_sync_service.service.satellite_live.build_live_panel",
+            lambda day: (_ for _ in ()).throw(AssertionError("must not build outside window")),
+        )
+        out = job.run()
+        assert out["skipped"] == "outside_window"
+        assert records and records[0]["success"] is True
+
     def test_skips_non_trading_day(self, monkeypatch) -> None:
         from data_sync_service.scheduler import satellite_live_job as job
 
