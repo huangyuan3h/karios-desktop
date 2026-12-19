@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 
-import { apiPatchJson } from '@/lib/api/client';
+import { apiPostJson } from '@/lib/api/client';
 import { useNewsItemsQuery, invalidateNewsPageQueries } from '@/lib/queries/news';
 import { useQueryClient } from '@tanstack/react-query';
 import { MobileCard, MobileSection, StatusPill } from '../primitives';
@@ -31,7 +31,7 @@ export function MobileNewsPage() {
   const toggleImportant = async (id: string, important: boolean) => {
     setBusyId(id);
     try {
-      await apiPatchJson(`/api/news/items/${id}/important`, { important });
+      await apiPostJson(`/api/news/items/${id}/important`, { important });
       await invalidateNewsPageQueries(qc);
     } finally {
       setBusyId(null);

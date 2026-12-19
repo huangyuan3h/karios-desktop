@@ -5,7 +5,7 @@ import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { Button } from '@/components/ui/button';
-import { apiGetJson, apiPostJson } from '@/lib/api/client';
+import { apiDeleteJson, apiGetJson, apiPostJson } from '@/lib/api/client';
 
 const EVENT_TYPES = [
   'job_failed',
@@ -76,7 +76,7 @@ export function WebhookPage() {
   });
 
   const deleteMut = useMutation({
-    mutationFn: (id: number) => fetch(`/api/webhook/subscriptions/${id}`, { method: 'DELETE' }),
+    mutationFn: (id: number) => apiDeleteJson(`/api/webhook/subscriptions/${id}`),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['webhook'] }),
   });
 
@@ -147,6 +147,13 @@ export function WebhookPage() {
           向所有订阅 url 推一条 test 事件（下一分钟投递）
         </span>
       </div>
+
+      {deleteMut.isError ? (
+        <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">
+          删除失败：
+          {deleteMut.error instanceof Error ? deleteMut.error.message : '请求失败'}
+        </p>
+      ) : null}
 
       {/* 订阅列表 */}
       <div className="rounded-lg border border-[var(--k-border)] bg-[var(--k-surface)]">

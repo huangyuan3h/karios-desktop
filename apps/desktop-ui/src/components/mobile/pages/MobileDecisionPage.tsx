@@ -8,6 +8,7 @@ import { AI_BASE_URL } from '@/lib/endpoints';
 import { fetchPortfolioHealth } from '@/lib/queries/portfolioHealth';
 import {
   appendDecisionMessage,
+  createDecisionSession,
   decisionMessagesQueryKey,
   fetchDecisionMessages,
   type DecisionMessage,
@@ -76,17 +77,43 @@ const QUICK_QUESTIONS = [
 /** 决策 Agent (mobile) — always-on chat with live context. §5.2 中频. */
 export function MobileDecisionPage() {
   const [threadId, setThreadId] = React.useState<number | null>(null);
+  const [initializing, setInitializing] = React.useState(true);
+  const [initError, setInitError] = React.useState<string | null>(null);
   const [local, setLocal] = React.useState<DecisionMessage[]>([]);
   const [input, setInput] = React.useState('');
   const [streaming, setStreaming] = React.useState(false);
   const [inserting, setInserting] = React.useState(false);
 
   React.useEffect(() => {
+    let cancelled = false;
     const raw = localStorage.getItem(THREAD_KEY);
     if (raw) {
       const n = Number(raw);
-      if (Number.isFinite(n) && n > 0) setThreadId(n);
+      if (Number.isFinite(n) && n > 0) {
+        setThreadId(n);
+        setInitializing(false);
+        return;
+      }
     }
+    // Mobile standalone: create the main decision thread on first visit,
+    // matching DecisionPage's single-thread bootstrap.
+    void (async () => {
+      try {
+        const session = await createDecisionSession({ title: '决策主线程' });
+        if (cancelled) return;
+        localStorage.setItem(THREAD_KEY, String(session.id));
+        setThreadId(session.id);
+      } catch (err) {
+        if (!cancelled) {
+          setInitError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!cancelled) setInitializing(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const query = useQuery({
@@ -204,7 +231,11 @@ export function MobileDecisionPage() {
         <div className="flex-1 space-y-2 overflow-y-auto p-3">
           {!threadId ? (
             <div className="pt-16 text-center text-[var(--m-text-sm)] text-[var(--k-muted)]">
-              无决策会话，请先在桌面端使用一次
+              {initError
+                ? `决策会话初始化失败：${initError}`
+                : initializing
+                  ? '正在初始化决策会话…'
+                  : '无决策会话'}
             </div>
           ) : local.length === 0 ? (
             <div className="pt-16 text-center text-[var(--m-text-sm)] text-[var(--k-muted)]">

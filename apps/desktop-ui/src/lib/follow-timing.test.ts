@@ -89,4 +89,11 @@ describe('follow-timing · trail memory (display only)', () => {
     const recent = recentTrailExits(10, new Date('2026-11-07T10:00:00+08:00'));
     expect(recent.has('513350')).toBe(false);
   });
+
+  it('uses the Shanghai calendar day for the trail memory floor', () => {
+    rememberTrailExits(['ETF:513350.SH'], '2026-10-28');
+    // 2026-11-07T20:00Z is 2026-11-08 04:00 in Shanghai → floor 2026-10-29.
+    const recent = recentTrailExits(10, new Date('2026-11-07T20:00:00Z'));
+    expect(recent.has('513350')).toBe(false);
+  });
 });

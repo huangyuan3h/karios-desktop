@@ -28,11 +28,25 @@ export function clearGatewayKey(): void {
   localStorage.removeItem(KEY_STORAGE);
 }
 
+const KARIOS_HOST_ALLOWLIST = new Set([
+  'localhost',
+  '127.0.0.1',
+  'karios.it-t.xyz',
+  'agent.it-t.xyz',
+]);
+
 /** True when the request targets a Karios API (needs the key header). */
 function isKariosApi(url: string): boolean {
-  if (url.startsWith('http://127.0.0.1:') || url.includes('127.0.0.1:4330')) return true;
-  if (url.includes('it-t.xyz')) return true;
-  return false;
+  let parsed: URL;
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+    parsed = new URL(url, base);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (KARIOS_HOST_ALLOWLIST.has(host)) return true;
+  return host === 'it-t.xyz' || host.endsWith('.it-t.xyz');
 }
 
 /**

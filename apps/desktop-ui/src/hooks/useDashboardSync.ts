@@ -124,6 +124,27 @@ export type DashboardSyncCallbacks = {
   onSyncComplete?: () => void;
 };
 
+const SYNC_STREAM_TIMEOUT_MS = 5 * 60_000;
+
+function findSseFrameBoundary(buffer: string): { index: number; length: number } | null {
+  const match = /\r?\n\r?\n/.exec(buffer);
+  if (!match || match.index === undefined) return null;
+  return { index: match.index, length: match[0].length };
+}
+
+/** Extract the joined `data:` payload from a single SSE frame. */
+export function parseSseDataPayload(frame: string): string | null {
+  const dataLines: string[] = [];
+  for (const line of frame.split(/\r?\n/)) {
+    if (!line || line.startsWith(':')) continue;
+    if (!line.startsWith('data:')) continue;
+    let value = line.slice('data:'.length);
+    if (value.startsWith(' ')) value = value.slice(1);
+    dataLines.push(value);
+  }
+  return dataLines.length > 0 ? dataLines.join('\n') : null;
+}
+
 export function useDashboardSync(callbacks: DashboardSyncCallbacks) {
   const callbacksRef = React.useRef(callbacks);
   React.useEffect(() => {
@@ -134,20 +155,18 @@ export function useDashboardSync(callbacks: DashboardSyncCallbacks) {
   const [busy, setBusy] = React.useState(false);
   const [syncSteps, setSyncSteps] = React.useState<SyncStep[]>([]);
   const [syncProgress, setSyncProgress] = React.useState(0);
-  const esRef = React.useRef<EventSource | null>(null);
+  const abortRef = React.useRef<AbortController | null>(null);
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   React.useEffect(() => {
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
-      if (esRef.current) {
-        esRef.current.close();
-        esRef.current = null;
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
       }
     };
   }, []);
-
-  const SYNC_STREAM_TIMEOUT_MS = 5 * 60_000;
 
   async function onSyncAll(): Promise<{ ok: boolean; summary: DashboardSummary | null }> {
     setBusy(true);
@@ -170,29 +189,57 @@ export function useDashboardSync(callbacks: DashboardSyncCallbacks) {
     const forceSync = true;
 
     return new Promise<{ ok: boolean; summary: DashboardSummary | null }>((resolve) => {
-      if (esRef.current) {
-        // A previous stream is still open (should not happen — cleanup closes it).
-        esRef.current.close();
+      if (abortRef.current) {
+        // A previous stream is still open (should not happen — cleanup aborts it).
+        abortRef.current.abort();
       }
-      const es = new EventSource(
-        `${DATA_SYNC_BASE_URL}/dashboard/sync/stream?force=${forceSync ? 'true' : 'false'}`,
-      );
-      esRef.current = es;
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const clearTimer = () => {
+        if (timerRef.current) {
+          clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+      };
+      const releaseController = () => {
+        if (abortRef.current === controller) abortRef.current = null;
+      };
 
       // Overall guard: if the backend stalls mid-stream without erroring
       // (hung SQL, dead TCP), fail the sync instead of spinning forever.
       timerRef.current = setTimeout(() => {
-        if (!esRef.current) return;
-        es.close();
-        esRef.current = null;
+        if (abortRef.current !== controller) return;
+        clearTimer();
+        controller.abort();
+        releaseController();
         callbacksRef.current.setError('Sync timed out after 5 minutes');
         setBusy(false);
         resolve({ ok: false, summary: null });
       }, SYNC_STREAM_TIMEOUT_MS);
 
-      es.onmessage = (event) => {
+      let streamDone = false;
+      let connectionFailed = false;
+
+      const failConnection = () => {
+        if (connectionFailed || streamDone || controller.signal.aborted) return;
+        connectionFailed = true;
+        clearTimer();
+        releaseController();
+        controller.abort();
+        callbacksRef.current.setError('Connection error during sync');
+        setBusy(false);
+        resolve({ ok: false, summary: null });
+      };
+
+      const handleFrameData = (payload: string): boolean => {
+        let data: any;
         try {
-          const data = JSON.parse(event.data);
+          data = JSON.parse(payload);
+        } catch {
+          return true;
+        }
+        try {
           if (data.type === 'start') {
             setSyncSteps(
               stepNames.map((name) => ({
@@ -224,9 +271,9 @@ export function useDashboardSync(callbacks: DashboardSyncCallbacks) {
               return updated;
             });
           } else if (data.type === 'done') {
-            if (timerRef.current) clearTimeout(timerRef.current);
-            es.close();
-            if (esRef.current === es) esRef.current = null;
+            clearTimer();
+            releaseController();
+            streamDone = true;
             const result = data.result as DashboardSyncResp;
             setSyncResp(result);
             const cb = callbacksRef.current;
@@ -246,13 +293,13 @@ export function useDashboardSync(callbacks: DashboardSyncCallbacks) {
 
             if (!isDashboardSyncResultOk(result)) {
               fail(syncResultErrorMessage(result));
-              return;
+              return false;
             }
 
             const s = data.summary as DashboardSummary | null | undefined;
             if (!s) {
               fail('Sync returned no dashboard summary');
-              return;
+              return false;
             }
 
             setSyncProgress(Math.round(((stepNames.length - 1) / stepNames.length) * 100));
@@ -310,7 +357,7 @@ export function useDashboardSync(callbacks: DashboardSyncCallbacks) {
             if (newsData && Array.isArray(newsData.items) && newsData.items.length > 0) {
               if (!cb.shouldRefreshNewsBrief(cb.newsSummaryUpdatedAt) && cb.newsSummary?.trim()) {
                 void afterWatchlist();
-                return;
+                return false;
               }
               cb.setNewsSummaryBusy(true);
               fetch(`${AI_BASE_URL}/news/summary`, {
@@ -344,20 +391,76 @@ export function useDashboardSync(callbacks: DashboardSyncCallbacks) {
             } else {
               void afterWatchlist();
             }
+            return false;
           }
         } catch {
           // ignore parse errors
         }
+        return true;
       };
 
-      es.onerror = () => {
-        if (timerRef.current) clearTimeout(timerRef.current);
-        es.close();
-        if (esRef.current === es) esRef.current = null;
-        callbacksRef.current.setError('Connection error during sync');
-        setBusy(false);
-        resolve({ ok: false, summary: null });
+      const drainFrames = (buffer: { value: string }, final: boolean): boolean => {
+        for (;;) {
+          const boundary = findSseFrameBoundary(buffer.value);
+          if (!boundary) break;
+          const frame = buffer.value.slice(0, boundary.index);
+          buffer.value = buffer.value.slice(boundary.index + boundary.length);
+          const payload = parseSseDataPayload(frame);
+          if (payload !== null && !handleFrameData(payload)) return false;
+        }
+        if (final && buffer.value.trim()) {
+          const payload = parseSseDataPayload(buffer.value);
+          buffer.value = '';
+          if (payload !== null && !handleFrameData(payload)) return false;
+        }
+        return true;
       };
+
+      void (async () => {
+        try {
+          // Use fetch + ReadableStream instead of EventSource so the global
+          // fetch wrapper (installFetchAuth) attaches X-Karios-Key on public
+          // Web origins. EventSource cannot set custom headers.
+          const resp = await fetch(
+            `${DATA_SYNC_BASE_URL}/dashboard/sync/stream?force=${forceSync ? 'true' : 'false'}`,
+            {
+              method: 'GET',
+              headers: { Accept: 'text/event-stream' },
+              cache: 'no-store',
+              signal: controller.signal,
+            },
+          );
+          if (!resp.ok || !resp.body) {
+            failConnection();
+            return;
+          }
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          const buffer = { value: '' };
+          let stop = false;
+          while (!stop) {
+            const { done, value } = await reader.read();
+            if (done) {
+              buffer.value += decoder.decode();
+              stop = !drainFrames(buffer, true);
+              break;
+            }
+            buffer.value += decoder.decode(value, { stream: true });
+            if (!drainFrames(buffer, false)) {
+              stop = true;
+              break;
+            }
+          }
+          if (streamDone) {
+            await reader.cancel().catch(() => {});
+            return;
+          }
+          failConnection();
+        } catch {
+          if (controller.signal.aborted) return;
+          failConnection();
+        }
+      })();
     });
   }
 

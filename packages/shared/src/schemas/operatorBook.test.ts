@@ -56,6 +56,49 @@ describe('OperatorBookSchema', () => {
     });
   });
 
+  it('parses real backend payload with scoreboard health, warnings and freshness', () => {
+    const out = OperatorBookSchema.parse({
+      ok: true,
+      book: 'homeport_m30',
+      asOf: '2026-12-18',
+      fresh: false,
+      action: 'not_ready',
+      idleReason: '链路未就绪：14:30 面板日期不是今日',
+      orders: [],
+      executable: [],
+      withheld: { reason: '链路未就绪', orders: [] },
+      scoreboard: {
+        ...scoreboard,
+        live: { nav: 1.05, date: '2026-12-09' },
+        asOf: '2026-12-09',
+        stale: true,
+      },
+      scoreboardAsOf: '2026-12-09',
+      scoreboardStale: true,
+      warnings: ['choice_paper_log 落后（scoreboard 2026-12-09，期望 2026-12-18）'],
+      nextReview: '2026-12-15',
+      health: {
+        ...health,
+        scoreboard: {
+          ok: false,
+          detail: 'choice_paper_log 落后（scoreboard 2026-12-09，期望 2026-12-18）',
+          date: '2026-12-09',
+          expectedDate: '2026-12-18',
+          stale: true,
+        },
+        warnings: ['choice_paper_log 落后（scoreboard 2026-12-09，期望 2026-12-18）'],
+      },
+    });
+    expect(out.scoreboardStale).toBe(true);
+    expect(out.scoreboardAsOf).toBe('2026-12-09');
+    expect(out.scoreboard.asOf).toBe('2026-12-09');
+    expect(out.scoreboard.stale).toBe(true);
+    expect(out.warnings).toHaveLength(1);
+    expect(out.health.scoreboard?.stale).toBe(true);
+    expect(out.health.scoreboard?.expectedDate).toBe('2026-12-18');
+    expect(out.health.warnings).toHaveLength(1);
+  });
+
   it('parses a stale book with no orders', () => {
     const out = OperatorBookSchema.parse({
       ok: true,

@@ -75,6 +75,18 @@ export function SystemEventsPanel() {
 
       {q.isLoading ? (
         <div className="py-8 text-center text-sm text-[var(--k-muted)]">加载中…</div>
+      ) : q.isError ? (
+        <div className="py-8 text-center text-sm text-red-600 dark:text-red-400">
+          系统事件加载失败：
+          {q.error instanceof Error ? q.error.message : '未知错误'}
+          <button
+            type="button"
+            onClick={() => void q.refetch()}
+            className="ml-2 rounded border px-2 py-1 text-xs"
+          >
+            重试
+          </button>
+        </div>
       ) : events.length === 0 ? (
         <div className="py-8 text-center text-sm text-[var(--k-muted)]">
           暂无未处理事件 — 系统干净 ✓

@@ -30,6 +30,7 @@ import {
   type HarborSegment,
 } from '@/lib/harbor-segments';
 import { cn } from '@/lib/utils';
+import { getShanghaiTodayIso } from '@/lib/market-hours';
 import { resolveTimelineWindows, roleBadge, type TimelineWindowId } from '@/lib/timeline-windows';
 import { getStrategyMode } from '@/lib/strategy-settings';
 
@@ -62,7 +63,7 @@ import {
 
 const DEFAULT_PARAMS: BacktestParams = {
   start: '2025-08-01',
-  end: new Date().toISOString().slice(0, 10),
+  end: getShanghaiTodayIso(),
   scoreThreshold: 65,
   maxHoldDays: 60,
   stopLossPct: -5,
@@ -682,7 +683,7 @@ function TimelineCard({
   onStrategyChange?: (strategy: TimelineStrategy) => void;
   showFundFlow?: boolean;
 } = {}) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getShanghaiTodayIso();
   const windows = React.useMemo(() => resolveTimelineWindows(today), [today]);
   const [windowId, setWindowId] = React.useState<TimelineWindowId>('trailing');
   const selected = windows.find((w) => w.id === windowId) ?? windows[0];
@@ -1809,11 +1810,11 @@ export function BacktestPage() {
   const [advancedOn, setAdvancedOn] = React.useState(false);
   const [tab, setTab] = React.useState<'catalog' | 'compare' | 'baseline' | 'fleet'>('catalog');
   const [catalogKey, setCatalogKey] = React.useState<StrategyCatalogKey>(() => getStrategyMode());
-  const attrEnd = new Date().toISOString().slice(0, 10);
+  const attrEnd = getShanghaiTodayIso();
   const attrStartDefault = (() => {
     const d = new Date();
     d.setFullYear(d.getFullYear() - 1);
-    return d.toISOString().slice(0, 10);
+    return getShanghaiTodayIso(d);
   })();
   const [attrStart, setAttrStart] = React.useState(attrStartDefault);
   const [attrEndState, setAttrEnd] = React.useState(attrEnd);

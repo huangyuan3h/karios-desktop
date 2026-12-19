@@ -5,6 +5,8 @@ import * as React from 'react';
 import { isShanghaiSyncWindow } from '@/lib/market-hours';
 import { dashboardAutoSyncIntervalMs } from '@/lib/queries/intervals';
 
+export const DASHBOARD_WINDOW_RECHECK_MS = 60_000;
+
 export type DashboardAutoSyncOptions = {
   /** Heavy sync entry (e.g. useDashboardSync.onSyncAll). Never called overlapping. */
   onSync: () => Promise<unknown>;
@@ -37,11 +39,24 @@ export function useDashboardAutoSync({ onSync, busy, enabled = true }: Dashboard
 
   React.useEffect(() => {
     if (!enabled) return;
-    if (!isShanghaiSyncWindow()) return;
-    const period = dashboardAutoSyncIntervalMs();
-    if (period === false) return;
 
     let disposed = false;
+    let active = false;
+    let period: number | false = false;
+    let kickoffTimer: number | null = null;
+    let syncTimer: number | null = null;
+
+    const clearSyncTimers = () => {
+      if (kickoffTimer !== null) {
+        window.clearTimeout(kickoffTimer);
+        kickoffTimer = null;
+      }
+      if (syncTimer !== null) {
+        window.clearInterval(syncTimer);
+        syncTimer = null;
+      }
+    };
+
     const runOnce = () => {
       if (disposed || busyRef.current) return;
       if (!isShanghaiSyncWindow()) return;
@@ -57,14 +72,44 @@ export function useDashboardAutoSync({ onSync, busy, enabled = true }: Dashboard
         );
     };
 
-    // Catch-up shortly after mount so opening #/dashboard in-window syncs
-    // without clicking (lets first paint finish first).
-    const kickoff = window.setTimeout(runOnce, 2000);
-    const timer = window.setInterval(runOnce, period);
+    /**
+     * Re-evaluate the Shanghai sync/quote window and (re)arm timers. A tab
+     * opened before 09:30 or 17:30 picks up the window once it opens without
+     * requiring a page reload.
+     */
+    const evaluateWindow = () => {
+      const open = Boolean(isShanghaiSyncWindow());
+      const nextPeriod = open ? dashboardAutoSyncIntervalMs() : false;
+      if (!open || nextPeriod === false) {
+        if (active) {
+          active = false;
+          period = false;
+          clearSyncTimers();
+        }
+        return;
+      }
+      if (!active) {
+        active = true;
+        period = nextPeriod;
+        // Catch-up shortly after entering the window so opening #/dashboard
+        // in-window syncs without clicking (lets first paint finish first).
+        kickoffTimer = window.setTimeout(runOnce, 2000);
+        syncTimer = window.setInterval(runOnce, nextPeriod);
+        return;
+      }
+      if (nextPeriod !== period) {
+        period = nextPeriod;
+        if (syncTimer !== null) window.clearInterval(syncTimer);
+        syncTimer = window.setInterval(runOnce, nextPeriod);
+      }
+    };
+
+    evaluateWindow();
+    const windowTimer = window.setInterval(evaluateWindow, DASHBOARD_WINDOW_RECHECK_MS);
     return () => {
       disposed = true;
-      window.clearTimeout(kickoff);
-      window.clearInterval(timer);
+      clearSyncTimers();
+      window.clearInterval(windowTimer);
     };
   }, [enabled]);
 

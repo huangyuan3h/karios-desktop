@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { apiDeleteJson, apiGetJson, apiPostJson, apiPutJson } from '@/lib/api/client';
+import { getShanghaiTodayIso } from '@/lib/market-hours';
 
 type TradeJournal = {
   id: string;
@@ -76,7 +77,7 @@ export function JournalPage() {
     setBusy(true);
     setError(null);
     try {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getShanghaiTodayIso();
       const j = await apiPostJson<TradeJournal>('/journals', {
         title: `Trading Journal ${today}`,
         contentMd: '',
