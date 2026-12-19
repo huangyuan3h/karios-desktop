@@ -82,7 +82,7 @@ describe('getStrategyMode', () => {
   it('mirrors the selected mode to the backend (OPT-223)', async () => {
     setStrategyMode('starship');
     await vi.waitFor(() =>
-      expect(apiPutJson).toHaveBeenCalledWith('/api/settings/strategy-mode', {
+      expect(apiPutJson).toHaveBeenCalledWith('/settings/strategy-mode', {
         mode: 'starship',
       }),
     );
@@ -93,7 +93,7 @@ describe('getStrategyMode', () => {
     apiPutJson.mockClear();
     pushStrategyModeToServer();
     await vi.waitFor(() =>
-      expect(apiPutJson).toHaveBeenCalledWith('/api/settings/strategy-mode', { mode: 'harbor' }),
+      expect(apiPutJson).toHaveBeenCalledWith('/settings/strategy-mode', { mode: 'harbor' }),
     );
   });
 });
@@ -108,7 +108,7 @@ describe('pullStrategyModeFromServer (backend = source of truth, 2026-11-12)', (
     await pullStrategyModeFromServer();
 
     window.removeEventListener('karios:strategy-mode', changed);
-    expect(apiGetJson).toHaveBeenCalledWith('/api/settings/strategy-mode');
+    expect(apiGetJson).toHaveBeenCalledWith('/settings/strategy-mode');
     expect(getStrategyMode()).toBe('homeport');
     expect(window.localStorage.getItem('karios.strategyMode.v2')).toBe('"homeport"');
     expect(changed).toHaveBeenCalledTimes(1);
