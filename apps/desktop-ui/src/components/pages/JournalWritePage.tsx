@@ -6,6 +6,7 @@ import { ArrowLeft, Save } from 'lucide-react';
 import { PlateJournalEditor } from '@/components/journal/PlateJournalEditor';
 import { Button } from '@/components/ui/button';
 import { apiGetJson, apiPostJson, apiPutJson } from '@/lib/api/client';
+import { getShanghaiTodayIso } from '@/lib/market-hours';
 import { useChatStore } from '@/lib/chat/store';
 import type { ChatReference } from '@/lib/chat/types';
 
@@ -80,7 +81,7 @@ export function JournalWritePage({
           await loadOne(first.id);
         } else {
           onJournalIdChange(null);
-          setTitle(`Trading Journal ${new Date().toISOString().slice(0, 10)}`);
+          setTitle(`Trading Journal ${getShanghaiTodayIso()}`);
           setContentMd('');
           setCreatedAt(null);
           setUpdatedAt(null);

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { DATA_SYNC_BASE_URL } from '@/lib/endpoints';
+import { getShanghaiTodayIso } from '@/lib/market-hours';
 import { cn } from '@/lib/utils';
 import { useTimelineQuery } from '@/lib/queries/backtest';
 import { fetchPortfolioHealth } from '@/lib/queries/portfolioHealth';
@@ -33,11 +34,11 @@ const PICK_TS: Record<string, string> = {
  *            （当前快照套到每一行，非逐日账本回放）
  */
 export function RecentDailyCompareCard() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getShanghaiTodayIso();
   const [start, setStart] = React.useState(() => {
     const d = new Date();
     d.setMonth(d.getMonth() - 2);
-    return d.toISOString().slice(0, 10);
+    return getShanghaiTodayIso(d);
   });
   const timelineQ = useTimelineQuery(start, today, 'harbor', true);
   const healthQ = useQuery({

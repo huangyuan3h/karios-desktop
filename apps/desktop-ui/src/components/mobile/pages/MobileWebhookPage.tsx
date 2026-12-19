@@ -55,7 +55,11 @@ export function MobileWebhookPage() {
   const subs = useQuery({
     queryKey: ['webhook', 'subscriptions'],
     queryFn: () =>
-      apiGetJson<{ subscriptions: WebhookSubscription[] }>('/api/webhook/subscriptions'),
+      apiGetJson<{
+        ok?: boolean;
+        items?: WebhookSubscription[];
+        subscriptions?: WebhookSubscription[];
+      }>('/api/webhook/subscriptions'),
   });
 
   const [creating, setCreating] = React.useState(false);
@@ -102,7 +106,7 @@ export function MobileWebhookPage() {
     await qc.invalidateQueries({ queryKey: ['webhook'] });
   };
 
-  const list = subs.data?.subscriptions ?? [];
+  const list = subs.data?.items ?? subs.data?.subscriptions ?? [];
 
   return (
     <div className="space-y-4">

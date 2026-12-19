@@ -1,34 +1,54 @@
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   dashboardSyncDegradedNote,
   dashboardSyncWarnings,
   isDashboardSyncResultOk,
+  parseSseDataPayload,
   useDashboardSync,
 } from '@/hooks/useDashboardSync';
 
-type Listener = (event: { data: string }) => void;
+function baseCallbacks() {
+  return {
+    applySummaryToCache: vi.fn(),
+    shouldRefreshNewsBrief: () => false,
+    newsSummary: null,
+    newsSummaryUpdatedAt: null,
+    setNewsSummary: vi.fn(),
+    setNewsSummaryUpdatedAt: vi.fn(),
+    setNewsSummaryBusy: vi.fn(),
+    saveNewsBriefCache: vi.fn(),
+    setError: vi.fn(),
+    forceRefreshWatchlistOnSync: vi.fn().mockResolvedValue(undefined),
+    onSyncComplete: vi.fn(),
+  };
+}
 
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
-  onmessage: Listener | null = null;
-  onerror: Listener | null = null;
-  url: string;
-  closed = false;
+function createSseFetch() {
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+  });
+  const response = new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  });
+  const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(response));
+  return {
+    fetchMock,
+    sendRaw: (text: string) => controller.enqueue(encoder.encode(text)),
+    sendFrame: (message: unknown) =>
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(message)}\n\n`)),
+    close: () => controller.close(),
+  };
+}
 
-  constructor(url: string) {
-    this.url = url;
-    FakeEventSource.instances.push(this);
-  }
-
-  close() {
-    this.closed = true;
-  }
-
-  emit(message: unknown) {
-    this.onmessage?.({ data: JSON.stringify(message) });
-  }
+function flush() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 describe('dashboard sync result contract', () => {
@@ -40,51 +60,41 @@ describe('dashboard sync result contract', () => {
   });
 });
 
-describe('useDashboardSync.forceRefreshWatchlistOnSync', () => {
-  const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
-
-  beforeEach(() => {
-    FakeEventSource.instances = [];
-    (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
+describe('parseSseDataPayload', () => {
+  it('joins data lines and ignores comments / other SSE fields', () => {
+    expect(parseSseDataPayload(': keep-alive\nevent: message\ndata: {"a":1}')).toBe('{"a":1}');
+    expect(parseSseDataPayload('data: first\ndata:second')).toBe('first\nsecond');
+    expect(parseSseDataPayload('event: ping')).toBeNull();
   });
+});
 
+describe('useDashboardSync SSE over fetch', () => {
   afterEach(() => {
-    if (originalEventSource) {
-      (globalThis as unknown as { EventSource: unknown }).EventSource = originalEventSource;
-    } else {
-      delete (globalThis as unknown as { EventSource?: unknown }).EventSource;
-    }
+    vi.unstubAllGlobals();
   });
 
   it('resolves false and skips cache updates when the backend reports failure', async () => {
-    const callbacks = {
-      applySummaryToCache: vi.fn(),
-      shouldRefreshNewsBrief: () => false,
-      newsSummary: null,
-      newsSummaryUpdatedAt: null,
-      setNewsSummary: vi.fn(),
-      setNewsSummaryUpdatedAt: vi.fn(),
-      setNewsSummaryBusy: vi.fn(),
-      saveNewsBriefCache: vi.fn(),
-      setError: vi.fn(),
-      forceRefreshWatchlistOnSync: vi.fn().mockResolvedValue(undefined),
-      onSyncComplete: vi.fn(),
-    };
+    const stream = createSseFetch();
+    vi.stubGlobal('fetch', stream.fetchMock);
+    const callbacks = baseCallbacks();
     const { result } = renderHook(() => useDashboardSync(callbacks));
-    let syncPromise: Promise<unknown> | undefined;
+    let syncPromise: Promise<{ ok: boolean; summary: unknown }> | undefined;
 
     await act(async () => {
       syncPromise = result.current.onSyncAll();
       await Promise.resolve();
     });
-    const es = FakeEventSource.instances[0]!;
+    expect(stream.fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(stream.fetchMock.mock.calls[0]?.[0])).toContain(
+      '/dashboard/sync/stream?force=true',
+    );
     await act(async () => {
-      es.emit({ type: 'start' });
-      es.emit({
-        type: 'done',
-        result: { ok: false, error: 'vendor unavailable' },
-        summary: { asOfDate: '2026-09-24' },
-      });
+      stream.sendRaw(
+        'data: {"type":"start"}\r\n\r\n' +
+          'data: {"type":"done","result":{"ok":false,"error":"vendor unavailable"},"summary":{"asOfDate":"2026-09-24"}}\r\n\r\n',
+      );
+      stream.close();
+      await flush();
     });
 
     await expect(syncPromise).resolves.toEqual({ ok: false, summary: null });
@@ -93,37 +103,144 @@ describe('useDashboardSync.forceRefreshWatchlistOnSync', () => {
     expect(callbacks.forceRefreshWatchlistOnSync).not.toHaveBeenCalled();
     expect(callbacks.onSyncComplete).not.toHaveBeenCalled();
   });
+
   it('accepts a forceRefreshWatchlistOnSync callback in its options', async () => {
     const mod = await import('@/hooks/useDashboardSync');
     const fn = vi.fn();
-    const cb = {
-      applySummaryToCache: vi.fn(),
-      shouldRefreshNewsBrief: () => false,
-      newsSummary: null,
-      newsSummaryUpdatedAt: null,
-      setNewsSummary: vi.fn(),
-      setNewsSummaryUpdatedAt: vi.fn(),
-      setNewsSummaryBusy: vi.fn(),
-      saveNewsBriefCache: vi.fn(),
-      setError: vi.fn(),
-      forceRefreshWatchlistOnSync: fn,
-      onSyncComplete: vi.fn(),
-    };
+    const cb = baseCallbacks();
+    cb.forceRefreshWatchlistOnSync = fn;
     // Type-only assertion: just verify the module shape
     expect(typeof mod.useDashboardSync).toBe('function');
     expect(cb.forceRefreshWatchlistOnSync).toBe(fn);
   });
 
-  // Verify the FakeEventSource helper used for higher-level integration.
-  it('FakeEventSource captures emitted messages', () => {
-    const es = new FakeEventSource('http://localhost/test');
-    const received: unknown[] = [];
-    es.onmessage = (event) => received.push(JSON.parse(event.data));
-    es.emit({ type: 'start' });
-    es.emit({ type: 'done', result: { ok: true } });
-    expect(received).toEqual([{ type: 'start' }, { type: 'done', result: { ok: true } }]);
-    es.close();
-    expect(es.closed).toBe(true);
+  it('caps a raw transport stack instead of rendering the full banner', async () => {
+    const stream = createSseFetch();
+    vi.stubGlobal('fetch', stream.fetchMock);
+    const callbacks = baseCallbacks();
+    const { result } = renderHook(() => useDashboardSync(callbacks));
+    let syncPromise: Promise<{ ok: boolean; summary: unknown }> | undefined;
+
+    await act(async () => {
+      syncPromise = result.current.onSyncAll();
+      await Promise.resolve();
+    });
+    const rawStack = `push2delay.eastmoney.com:direct:requests:${'x'.repeat(900)}`;
+    await act(async () => {
+      stream.sendFrame({ type: 'start' });
+      stream.sendFrame({ type: 'done', result: { ok: false, error: rawStack }, summary: null });
+      stream.close();
+      await flush();
+    });
+
+    await expect(syncPromise).resolves.toEqual({ ok: false, summary: null });
+    const shown = callbacks.setError.mock.calls.at(-1)?.[0] as string;
+    expect(typeof shown).toBe('string');
+    expect(shown.length).toBeLessThan(rawStack.length);
+    expect(shown.length).toBeLessThanOrEqual(330);
+  });
+
+  it('resolves ok and keeps step warnings when only Put IV degrades', async () => {
+    const stream = createSseFetch();
+    vi.stubGlobal('fetch', stream.fetchMock);
+    const callbacks = baseCallbacks();
+    const { result } = renderHook(() => useDashboardSync(callbacks));
+    let syncPromise: Promise<{ ok: boolean; summary: unknown }> | undefined;
+
+    await act(async () => {
+      syncPromise = result.current.onSyncAll();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      stream.sendFrame({ type: 'start' });
+      stream.sendFrame({
+        type: 'step',
+        step: {
+          name: 'marketSentiment',
+          ok: true,
+          durationMs: 5,
+          message: null,
+          meta: { warnings: ['option_iv: no_iv_data'] },
+        },
+      });
+      stream.sendFrame({
+        type: 'done',
+        result: { ok: true, warnings: ['option_iv: no_iv_data'] },
+        summary: { asOfDate: '2026-10-24' },
+      });
+      stream.close();
+      await flush();
+    });
+
+    await expect(syncPromise).resolves.toEqual({ ok: true, summary: { asOfDate: '2026-10-24' } });
+    // Only the initial clear-error call; no failure message.
+    expect(callbacks.setError).toHaveBeenCalledTimes(1);
+    expect(callbacks.setError).toHaveBeenCalledWith(null);
+    expect(callbacks.onSyncComplete).toHaveBeenCalled();
+    const sentiment = result.current.syncSteps.find((s) => s.name === 'marketSentiment');
+    expect(sentiment?.ok).toBe(true);
+    expect(sentiment?.warnings).toEqual(['option_iv: no_iv_data']);
+  });
+
+  it('fails cleanly on a non-2xx stream response', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+    vi.stubGlobal('fetch', fetchMock);
+    const callbacks = baseCallbacks();
+    const { result } = renderHook(() => useDashboardSync(callbacks));
+    let syncPromise: Promise<{ ok: boolean; summary: unknown }> | undefined;
+
+    await act(async () => {
+      syncPromise = result.current.onSyncAll();
+      await flush();
+    });
+
+    await expect(syncPromise).resolves.toEqual({ ok: false, summary: null });
+    expect(callbacks.setError).toHaveBeenCalledWith('Connection error during sync');
+  });
+
+  it('keeps the 5-minute stall timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const stream = createSseFetch();
+      vi.stubGlobal('fetch', stream.fetchMock);
+      const callbacks = baseCallbacks();
+      const { result } = renderHook(() => useDashboardSync(callbacks));
+      let syncPromise: Promise<{ ok: boolean; summary: unknown }> | undefined;
+
+      await act(async () => {
+        syncPromise = result.current.onSyncAll();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+
+      await expect(syncPromise).resolves.toEqual({ ok: false, summary: null });
+      expect(callbacks.setError).toHaveBeenCalledWith('Sync timed out after 5 minutes');
+      stream.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts the fetch stream on unmount', async () => {
+    const stream = createSseFetch();
+    vi.stubGlobal('fetch', stream.fetchMock);
+    const callbacks = baseCallbacks();
+    const { result, unmount } = renderHook(() => useDashboardSync(callbacks));
+    await act(async () => {
+      void result.current.onSyncAll();
+      await Promise.resolve();
+    });
+    const init = stream.fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    const signal = init?.signal as AbortSignal | undefined;
+    expect(signal).toBeDefined();
+    expect(signal?.aborted).toBe(false);
+    act(() => {
+      unmount();
+    });
+    expect(signal?.aborted).toBe(true);
+    stream.close();
   });
 });
 
@@ -183,126 +300,5 @@ describe('dashboardSyncDegradedNote', () => {
 
   it('never flips the ok contract', () => {
     expect(isDashboardSyncResultOk({ ok: true, degraded: true })).toBe(true);
-  });
-});
-
-describe('syncResultErrorMessage truncation', () => {
-  const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
-
-  beforeEach(() => {
-    FakeEventSource.instances = [];
-    (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
-  });
-
-  afterEach(() => {
-    if (originalEventSource) {
-      (globalThis as unknown as { EventSource: unknown }).EventSource = originalEventSource;
-    } else {
-      delete (globalThis as unknown as { EventSource?: unknown }).EventSource;
-    }
-  });
-
-  it('caps a raw transport stack instead of rendering the full banner', async () => {
-    const callbacks = {
-      applySummaryToCache: vi.fn(),
-      shouldRefreshNewsBrief: () => false,
-      newsSummary: null,
-      newsSummaryUpdatedAt: null,
-      setNewsSummary: vi.fn(),
-      setNewsSummaryUpdatedAt: vi.fn(),
-      setNewsSummaryBusy: vi.fn(),
-      saveNewsBriefCache: vi.fn(),
-      setError: vi.fn(),
-      forceRefreshWatchlistOnSync: vi.fn().mockResolvedValue(undefined),
-      onSyncComplete: vi.fn(),
-    };
-    const { result } = renderHook(() => useDashboardSync(callbacks));
-    let syncPromise: Promise<unknown> | undefined;
-
-    await act(async () => {
-      syncPromise = result.current.onSyncAll();
-      await Promise.resolve();
-    });
-    const es = FakeEventSource.instances[0]!;
-    const rawStack = `push2delay.eastmoney.com:direct:requests:${'x'.repeat(900)}`;
-    await act(async () => {
-      es.emit({ type: 'start' });
-      es.emit({ type: 'done', result: { ok: false, error: rawStack }, summary: null });
-    });
-
-    await expect(syncPromise).resolves.toEqual({ ok: false, summary: null });
-    const shown = callbacks.setError.mock.calls.at(-1)?.[0] as string;
-    expect(typeof shown).toBe('string');
-    expect(shown.length).toBeLessThan(rawStack.length);
-    expect(shown.length).toBeLessThanOrEqual(330);
-  });
-});
-
-describe('useDashboardSync warnings passthrough', () => {
-  const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
-
-  beforeEach(() => {
-    FakeEventSource.instances = [];
-    (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
-  });
-
-  afterEach(() => {
-    if (originalEventSource) {
-      (globalThis as unknown as { EventSource: unknown }).EventSource = originalEventSource;
-    } else {
-      delete (globalThis as unknown as { EventSource?: unknown }).EventSource;
-    }
-  });
-
-  it('resolves ok and keeps step warnings when only Put IV degrades', async () => {
-    const callbacks = {
-      applySummaryToCache: vi.fn(),
-      shouldRefreshNewsBrief: () => false,
-      newsSummary: null,
-      newsSummaryUpdatedAt: null,
-      setNewsSummary: vi.fn(),
-      setNewsSummaryUpdatedAt: vi.fn(),
-      setNewsSummaryBusy: vi.fn(),
-      saveNewsBriefCache: vi.fn(),
-      setError: vi.fn(),
-      forceRefreshWatchlistOnSync: vi.fn().mockResolvedValue(undefined),
-      onSyncComplete: vi.fn(),
-    };
-    const { result } = renderHook(() => useDashboardSync(callbacks));
-    let syncPromise: Promise<unknown> | undefined;
-
-    await act(async () => {
-      syncPromise = result.current.onSyncAll();
-      await Promise.resolve();
-    });
-    const es = FakeEventSource.instances[0]!;
-    await act(async () => {
-      es.emit({ type: 'start' });
-      es.emit({
-        type: 'step',
-        step: {
-          name: 'marketSentiment',
-          ok: true,
-          durationMs: 5,
-          message: null,
-          meta: { warnings: ['option_iv: no_iv_data'] },
-        },
-      });
-      es.emit({
-        type: 'done',
-        result: { ok: true, warnings: ['option_iv: no_iv_data'] },
-        summary: { asOfDate: '2026-10-24' },
-      });
-      await Promise.resolve();
-    });
-
-    await expect(syncPromise).resolves.toEqual({ ok: true, summary: { asOfDate: '2026-10-24' } });
-    // Only the initial clear-error call; no failure message.
-    expect(callbacks.setError).toHaveBeenCalledTimes(1);
-    expect(callbacks.setError).toHaveBeenCalledWith(null);
-    expect(callbacks.onSyncComplete).toHaveBeenCalled();
-    const sentiment = result.current.syncSteps.find((s) => s.name === 'marketSentiment');
-    expect(sentiment?.ok).toBe(true);
-    expect(sentiment?.warnings).toEqual(['option_iv: no_iv_data']);
   });
 });

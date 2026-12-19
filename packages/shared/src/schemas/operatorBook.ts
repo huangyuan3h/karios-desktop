@@ -29,6 +29,10 @@ export const OperatorBookScoreboardSchema = z.object({
     state: z.string().nullable(),
     label: z.string().nullable(),
   }),
+  /** Latest choice_paper_log date backing the scoreboard (null when missing). */
+  asOf: z.string().nullable().optional(),
+  /** True when the scoreboard ledger lags the expected close session. */
+  stale: z.boolean().optional(),
 });
 export type OperatorBookScoreboard = z.infer<typeof OperatorBookScoreboardSchema>;
 
@@ -36,6 +40,16 @@ const ChainItemSchema = z.object({
   ok: z.boolean(),
   detail: z.string(),
 });
+
+/** Scoreboard ledger freshness check inside `health`. */
+export const OperatorBookHealthScoreboardSchema = z.object({
+  ok: z.boolean(),
+  detail: z.string(),
+  date: z.string().nullable(),
+  expectedDate: z.string().nullable().optional(),
+  stale: z.boolean(),
+});
+export type OperatorBookHealthScoreboard = z.infer<typeof OperatorBookHealthScoreboardSchema>;
 
 /** Close-chain health. A failed item does not delete `orders`. */
 export const OperatorBookHealthSchema = z
@@ -55,6 +69,8 @@ export const OperatorBookHealthSchema = z
     paperLog: ChainItemSchema.extend({
       date: z.string().nullable(),
     }),
+    scoreboard: OperatorBookHealthScoreboardSchema.optional(),
+    warnings: z.array(z.string()).optional(),
   })
   .strict();
 export type OperatorBookHealth = z.infer<typeof OperatorBookHealthSchema>;
@@ -84,6 +100,10 @@ export const OperatorBookSchema = z.object({
     .passthrough()
     .optional(),
   scoreboard: OperatorBookScoreboardSchema,
+  /** Optional ledger freshness fields echoed from the backend. */
+  scoreboardAsOf: z.string().nullable().optional(),
+  scoreboardStale: z.boolean().optional(),
+  warnings: z.array(z.string()).optional(),
   nextReview: z.enum(['2026-12-15', '2027-02-15', '2027-05-15']),
   health: OperatorBookHealthSchema,
 });

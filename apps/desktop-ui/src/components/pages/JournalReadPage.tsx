@@ -6,6 +6,7 @@ import { Plus, RefreshCw, Trash2, Pencil } from 'lucide-react';
 import { MarkdownMessage } from '@/components/chat/MarkdownMessage';
 import { Button } from '@/components/ui/button';
 import { apiDeleteJson, apiGetJson, apiPostJson } from '@/lib/api/client';
+import { getShanghaiTodayIso } from '@/lib/market-hours';
 
 type TradeJournal = {
   id: string;
@@ -58,7 +59,7 @@ export function JournalReadPage({
     setBusy(true);
     setError(null);
     try {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getShanghaiTodayIso();
       const j = await apiPostJson<TradeJournal>('/journals', {
         title: `Trading Journal ${today}`,
         contentMd: '',

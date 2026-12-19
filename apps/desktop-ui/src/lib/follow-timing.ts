@@ -191,7 +191,7 @@ export function readTrailMemory(): TrailMemory {
 }
 
 function isoDaysAgo(days: number, now: Date = new Date()): string {
-  return new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+  return getShanghaiTodayIso(new Date(now.getTime() - days * 86_400_000));
 }
 
 /**
