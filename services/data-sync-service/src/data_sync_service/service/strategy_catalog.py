@@ -8,12 +8,14 @@ when a new audit re-freezes them (see the audit doc's Sec 0 comparison table).
 Text style (2026-09-15): human-facing copy is plain language (大白话) — what it
 does, what it earned, when it works. Jargon stays in the真值 docs.
 
-Baseline is 母港M30 (Yuan 2026-10-03 19:44); 星舰B is observation (revival needs
-rolling-40-trade sum positive AND monthly large-cap P&L positive); live
-decisions by Yuan — this catalog is read-only display data, never order wiring.
+Default active mode is 母港M30 (Yuan 2026-10-03 19:44); 星舰B is observation
+(revival needs rolling-40-trade sum positive AND monthly large-cap P&L positive);
+港湾 is the sunset parking/defensive sleeve base (keeps running as M30's S-3 core
+and parking leg; no new development); live decisions by Yuan — this catalog is
+read-only display data, never order wiring.
 
 Three-tier lineup (2026-09-24): 星舰 offense / 稳健星舰 H2-a25 balanced / 星港 balanced /
-母港M30 defense (current baseline), plus 港湾 sunset (keeps running; no new development).
+母港M30 defense (default live baseline), plus 港湾 defense sleeve base (sunset).
 Order below is the display order everywhere (catalog panel, tabs, mode bar).
 """
 
@@ -120,7 +122,7 @@ _STRATEGIES: list[dict[str, Any]] = [
         "cons": [
             "K3 未通过：long MDD 相对纯 B3 恶化 -1.6pt（预注册门槛 -1.0pt），不能写成全门 PASS",
             "valid 只有 +3.2%，卫星弱窗仍是主要短板",
-            "仅固化到研究/展示/人工操作；Live 自动执行仍为港湾，前置仍是 paper 20 笔 + 风险授权",
+            "仅固化到研究/展示/人工操作；Live 默认执行仍为母港M30（港湾为日落兼容底座），前置仍是 paper 20 笔 + 风险授权",
         ],
         "regime": {
             "fit": [
@@ -222,9 +224,9 @@ _STRATEGIES: list[dict[str, Any]] = [
             "和星舰只有 0.16 相关，是真分散；防线一共只花 2.7pt保险税",
         ],
         "cons": [
-            "长窗比母港M30基线（+152.6%）多 11pt，但valid（+10.0% vs M30 +35.0%）少 25pt，别指望跑赢基线",
+            "长窗比母港M30基线（+146.6%）多 17pt，但valid（+10.0% vs M30 +35.4%）少 25.4pt，别指望跑赢基线",
             "当前复活闸关闭（0%），持有窗和基地一样亏 -8.4%，略输沪深300（-7.3%）",
-            "只做研究/展示；母港M30是当前基线，星舰B为观察，不切自动交易",
+            "只做研究/展示；母港M30是当前默认实盘基线，星舰B为观察，不切自动交易",
         ],
         "regime": {
             "fit": [
@@ -264,12 +266,12 @@ _STRATEGIES: list[dict[str, Any]] = [
         "pros": [
             "六个年份全部赚钱（+10%/+9%/+5%/+31%/+35%/+19%）",
             "约 65% 的月份赚钱；最差的一个月只亏 4.3%",
-            "弱市年进攻 + 趋势年跟住：OOS2 +65%、长期 +169%，回撤只有 −11%",
+            "弱市年进攻 + 趋势年跟住：OOS2 +64.8%、长期 +163.3%，回撤只有 −11.2%",
         ],
         "cons": [
             "有一段比母港少赚 4.6%（余量很薄，数据一漂就挂——1/3 档已挂）",
             "卫星不行时会被拖累；卫星腿执行有容量边界（约 500 万以内舒服）",
-            "均衡不免费：趋势窗仍比港湾少赚约三成",
+            "均衡不免费：valid 窗仍比港湾少赚约六成（+20.9% vs +50.2%）",
         ],
         "regime": {
             "fit": [
@@ -300,14 +302,14 @@ _STRATEGIES: list[dict[str, Any]] = [
         "key": "homeport",
         "name": "母港",
         "structure": (
-            "港湾的减震版（M30 档）：七成钱跟港湾走，三成按风险预算买一篮子"
-            "（沪深300/中证500/黄金/纳指/国债），每月调一次仓。当前基线（2026-10-03 Yuan定）："
+            "港湾的减震版（默认实盘 M30 档）：七成钱跟港湾的 S-3 核心 + 停车腿走，三成按风险预算买一篮子"
+            "（沪深300/中证500/黄金/纳指/国债），每月调一次仓。当前默认实盘基线（2026-10-03 Yuan定）："
             "候选策略需在long/valid/holdout三窗收益全超M30才算找到。"
         ),
-        "status": "product_candidate",
-        "statusLabel": "基线 · M30",
-        "role": "defense",
-        "roleLabel": "防守",
+        "status": "live",
+        "statusLabel": "默认实盘 · M30",
+        "role": "live",
+        "roleLabel": "默认实盘",
         "timelineStrategy": "homeport_m30",
         "doc": "docs/backtests/stable/homeport-weight-tune-2026-09-16.md",
         "tag": "h-mix-m30-20260916",
@@ -318,12 +320,12 @@ _STRATEGIES: list[dict[str, Any]] = [
             "long": {"total": 146.6, "cagr": 20.59, "mdd": -16.4, "sharpe": 1.06},
         },
         "pros": [
-            "防守也有收益：四段测试总收益 +44%/+42%/+35%/+153%（含手续费），长期年化 21%（M50 只有 17.6%）",
-            "回撤仍浅：四段最多跌 11%/6%/16%/16%（港湾 14%/8%/22%/23%）；夏普四段全不低于港湾",
+            "防守也有收益：四段测试总收益 +43.4%/+41.9%/+35.4%/+146.6%（含手续费），长期年化 20.6%（M50 只有 17.6%）",
+            "回撤仍浅：四段最多跌 11.0%/6.4%/15.7%/16.4%（港湾 14.3%/8.2%/21.8%/22.9%）；夏普四段全不低于港湾",
             "成本不敏感：20bp 成本下数字几乎不动；2022–2023 弱市压测收益风险双优于港湾",
         ],
         "cons": [
-            "长期收益仍只有港湾约七成（+153% vs +208%）——保险总有价格",
+            "长期收益仍低于港湾（+146.6% vs +197.1%）——保险总有价格",
             "大盘特别强的年份涨幅打折（70% 权重决定了上限）",
             "B3 那三成靠“股票弱、黄金债券强”的环境吃饭，环境反转会拖累（与 M50 同源）",
         ],
@@ -357,14 +359,14 @@ _STRATEGIES: list[dict[str, Any]] = [
         "key": "harbor",
         "name": "港湾",
         "structure": (
-            "现在实盘用的就是它：买 A 股里最强的一批股票（S-3 选强），没买股票的钱"
-            "不闲着，拿去买趋势最好的一个 ETF（黄金/原油/纳指/国债里挑一个）。"
-            "（日落模式：维持运行，不再开发。）"
+            "日落 Live 兼容档，母港 M30 的停车/防守底座：买 A 股里最强的一批股票（S-3 选强），"
+            "没买股票的钱不闲着，拿去买趋势最好的一个 ETF（黄金/原油/纳指/国债里挑一个）。"
+            "（当前默认实盘是母港 M30；港湾维持运行，不再开发。）"
         ),
         "status": "live",
-        "statusLabel": "Live · 日落",
-        "role": "live",
-        "roleLabel": "Live 底座",
+        "statusLabel": "Live 组件 · 日落",
+        "role": "defense",
+        "roleLabel": "停车/防守底座",
         "timelineStrategy": "harbor",
         "doc": "docs/backtests/stable/etf-parking-baseline-2026-09-13.md",
         "tag": "harbor-p1-20260913",
@@ -375,14 +377,14 @@ _STRATEGIES: list[dict[str, Any]] = [
             "long": {"total": 197.1, "cagr": 25.34, "mdd": -22.9, "sharpe": 0.98},
         },
         "pros": [
-            "实盘基线。四段测试总收益 +55%/+52%/+50%/+202%（含手续费）",
+            "母港 M30 的 70% 底座与停车来源。四段测试总收益 +54.4%/+52.0%/+50.2%/+197.1%（含手续费）",
             "2024–2026 连年大赚（+30%/+52%/+47%）；约 56% 的月份在赚钱，最差一个月 −11%",
             "大盘走强时最能赚：大盘在 200 日均线上方，平均每天 +0.17%（≈ 一年 +42%）",
         ],
         "cons": [
             "看天吃饭：2021–2023 三年基本白干（−5%/+8%/+1%）；大盘跌破 200 日均线时，每天只剩 +0.045%（≈ 一年 +11%）",
             "大盘横着磨、波动不大不小的阶段最难受：平均每天 −0.03%",
-            "长期最大回撤 −23%（从高点最多跌 23%），性价比（夏普 1.0）一般",
+            "长期最大回撤 −22.9%（从高点最多跌 22.9%），性价比（夏普 0.98）一般",
         ],
         "regime": {
             "fit": [
