@@ -397,9 +397,9 @@ def create_scheduler() -> BackgroundScheduler:
         id=paper_s3_intake_job.JOB_ID,
         replace_existing=True,
     )
-    # Backtest mirror (2026-08-14): replay the engine trajectory into the
-    # paper book daily — the backtest is the source of truth (runs after
-    # hk_daily_full_sync so today's HK bars are settled).
+    # Backtest mirror — disabled 2026-12-19 (audit #3 option A): kept
+    # registered as a no-op so existing health/log references stay valid;
+    # the HK live paper ledger is canonical.
     scheduler.add_job(
         paper_backtest_mirror_job.run,
         paper_backtest_mirror_job.build_trigger(),
@@ -706,23 +706,29 @@ def catchup_missed_eod_chain() -> None:
     # A SKIPPED run (close_sync late) counts as NOT done: the chain must retry
     # once close lands late in the evening (09-15/16 both lost the day's pool
     # because the 17:30 pass skipped and the catch-up trusted its record).
+    watchlist_applied = _automation_applied_today(now.date().isoformat())
     watchlist_retried = False
-    if (now.hour, now.minute) >= (17, 35) and not _automation_applied_today(now.date().isoformat()):
+    if (now.hour, now.minute) >= (17, 35) and not watchlist_applied:
         logger.info("eod chain catchup: watchlist_automation missed/skipped (restart) — re-running")
         try:
             watchlist_automation_job.run()
             watchlist_retried = _automation_applied_today(now.date().isoformat())
         except Exception:  # noqa: BLE001
             logger.warning("eod chain catchup: watchlist_automation run failed", exc_info=True)
-    # paper_s3_intake cron: 17:42 — needs today's scores from the step above;
-    # 17:45 avoids racing the normal 17:42 fire. Idempotent re-runs are safe
-    # (per-symbol/day dedupe) even in the 17:42-17:45 double-run window. When
-    # the automation was just retried, re-run the intake even if a (stale,
-    # pre-close-scores) run exists — it must see the refreshed scores.
+        watchlist_applied = _automation_applied_today(now.date().isoformat())
+    # paper_s3_intake cron: 17:42 — needs today's applied scores from the step
+    # above; 17:45 avoids racing the normal 17:42 fire. A skipped/failed row
+    # (success=False) is not done. Idempotent re-runs are safe (per-symbol/day
+    # dedupe) even in the 17:42-17:45 double-run window. When the automation
+    # was just retried, re-run the intake even if a (stale, pre-close-scores)
+    # successful run exists — it must see the refreshed close scores.
+    s3_done = bool((get_today_run("paper_s3_intake_CN") or {}).get("success")) and bool(
+        (get_today_run("paper_s3_intake_HK") or {}).get("success")
+    )
     if (
         (now.hour, now.minute) >= (17, 45)
-        and (watchlist_retried or already("watchlist_automation"))
-        and (watchlist_retried or not already("paper_s3_intake_CN"))
+        and (watchlist_retried or watchlist_applied)
+        and (watchlist_retried or not s3_done)
     ):
         logger.info("eod chain catchup: paper_s3_intake missed (restart) — re-running")
         try:
@@ -738,8 +744,8 @@ def catchup_missed_eod_chain() -> None:
             logger.warning(
                 "eod chain catchup: cn_industry_post_close_sync run failed", exc_info=True
             )
-    # paper_backtest_mirror cron: 18:05 — 18:10 avoids the race; needs the
-    # daily HK bars (hk_daily_full_sync 17:30) which close_sync guards imply.
+    # paper_backtest_mirror cron: 18:05 — kept for record continuity; run()
+    # is a no-op since 2026-12-19 (audit #3 option A).
     if (now.hour, now.minute) >= (18, 10) and not already("paper_backtest_mirror"):
         logger.info("eod chain catchup: paper_backtest_mirror missed (restart) — re-running")
         try:

@@ -106,7 +106,7 @@ export function setStrategyMode(mode: StrategyMode): void {
  */
 export function pushStrategyModeToServer(mode: StrategyMode = getStrategyMode()): void {
   void import('@/lib/api/client')
-    .then(({ apiPutJson }) => apiPutJson('/api/settings/strategy-mode', { mode }))
+    .then(({ apiPutJson }) => apiPutJson('/settings/strategy-mode', { mode }))
     .catch(() => {
       // best-effort mirror; the backend keeps its current value
     });
@@ -128,9 +128,7 @@ export function pullStrategyModeFromServer(): Promise<void> {
   pullInFlight = (async () => {
     try {
       const { apiGetJson } = await import('@/lib/api/client');
-      const body = await apiGetJson<{ ok?: boolean; mode?: unknown }>(
-        '/api/settings/strategy-mode',
-      );
+      const body = await apiGetJson<{ ok?: boolean; mode?: unknown }>('/settings/strategy-mode');
       if (!body || body.ok === false) return;
       const mode = body.mode;
       if (!isStrategyMode(mode)) return;
