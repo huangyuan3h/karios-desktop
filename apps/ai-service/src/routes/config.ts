@@ -131,10 +131,7 @@ configRoutes.put('/profiles/:id', async (c) => {
     nextOpenaiBaseUrl !== prevOpenaiBaseUrl;
   const explicitOpenaiKey = normalizeOptionalString(req.openai?.apiKey);
   if (openaiBaseUrlChanged && !explicitOpenaiKey) {
-    return c.json(
-      { error: 'Changing baseUrl requires providing a new OpenAI API key' },
-      400,
-    );
+    return c.json({ error: 'Changing baseUrl requires providing a new OpenAI API key' }, 400);
   }
 
   const prevOllamaBaseUrl =
@@ -167,13 +164,10 @@ configRoutes.put('/profiles/:id', async (c) => {
     ollama:
       provider === 'ollama'
         ? {
-            baseUrl:
-              nextOllamaBaseUrl ??
-              prev.ollama?.baseUrl ??
-              'http://127.0.0.1:11434/v1',
+            baseUrl: nextOllamaBaseUrl ?? prev.ollama?.baseUrl ?? 'http://127.0.0.1:11434/v1',
             apiKey:
               explicitOllamaKey ??
-              (ollamaBaseUrlChanged ? undefined : prev.ollama?.apiKey ?? undefined),
+              (ollamaBaseUrlChanged ? undefined : (prev.ollama?.apiKey ?? undefined)),
           }
         : undefined,
   });

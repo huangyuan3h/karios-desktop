@@ -52,9 +52,7 @@ describe('CORS origin allowlist', () => {
       const custom = await app.request('/healthz', {
         headers: { Origin: 'https://custom.example.com' },
       });
-      expect(custom.headers.get('access-control-allow-origin')).toBe(
-        'https://custom.example.com',
-      );
+      expect(custom.headers.get('access-control-allow-origin')).toBe('https://custom.example.com');
       const second = await app.request('/healthz', {
         headers: { Origin: 'https://second.example.com:8443' },
       });

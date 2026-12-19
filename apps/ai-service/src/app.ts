@@ -18,10 +18,7 @@ import { openaiCompatRoutes } from './routes/openai_compat.js';
 
 const ALLOWED_SCHEMES = new Set(['http', 'https', 'tauri', 'karios-desktop']);
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-const DEFAULT_ALLOWED_PUBLIC_ORIGINS = [
-  'https://karios.it-t.xyz',
-  'https://agent.it-t.xyz',
-];
+const DEFAULT_ALLOWED_PUBLIC_ORIGINS = ['https://karios.it-t.xyz', 'https://agent.it-t.xyz'];
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 function normalizeOrigin(origin: string): string | null {
