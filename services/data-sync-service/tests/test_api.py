@@ -372,7 +372,7 @@ def test_sync_jobs_aggregate_endpoint_shape() -> None:
         "stock_daily_full",
         "stock_adj_factor_full",
         "stock_close_sync",
-        "stock_close_catchup",
+        "close_sync_catchup",
         "index_daily_full",
         "macro_daily_full",
         "eastmoney_industry_sync",

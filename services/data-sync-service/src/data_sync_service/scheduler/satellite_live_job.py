@@ -16,6 +16,8 @@ otherwise the previous snapshot stays and a failure lands in
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
 
@@ -32,13 +34,20 @@ JOB_ID = "satellite_live_panel"
 # Tue-Sat and silently skipped every Monday (bug fixed 2026-09-21).
 CRON_EXPRESSION = "30,33,37 14 * * mon-fri"
 TIMEZONE = "Asia/Shanghai"
+# A wake-from-sleep misfire hours later must NOT persist fake 14:30 prints.
+CAPTURE_WINDOW_START_MIN = 14 * 60 + 20  # 14:20 CST
+CAPTURE_WINDOW_END_MIN = 15 * 60 + 5  # 15:05 CST
+
+
+def _cst_now() -> datetime:
+    return datetime.now(tz=ZoneInfo(TIMEZONE))
 
 
 def build_trigger() -> CronTrigger:
     return CronTrigger.from_crontab(CRON_EXPRESSION, timezone=TIMEZONE)
 
 
-def run() -> dict:
+def run(*, force: bool = False) -> dict:
     from data_sync_service.db.trade_calendar import is_trading_day
     from data_sync_service.service import satellite_live as sl
     from data_sync_service.service.trade_calendar_utils import shanghai_today
@@ -50,6 +59,14 @@ def run() -> dict:
         if is_trading_day("SSE", today) is not True:
             insert_record(JOB_ID, success=True, error_message="not a trading day — skip")
             return {"ok": True, "skipped": "not_trading_day"}
+        if not force:
+            now_cst = _cst_now()
+            minutes = now_cst.hour * 60 + now_cst.minute
+            if not (CAPTURE_WINDOW_START_MIN <= minutes <= CAPTURE_WINDOW_END_MIN):
+                msg = f"outside 14:30 capture window ({now_cst.strftime('%H:%M')} CST) — skip"
+                insert_record(JOB_ID, success=True, error_message=msg[:500])
+                logger.info("[satellite_live_panel] %s", msg)
+                return {"ok": True, "skipped": "outside_window"}
         trading_day = True
         # Idempotent: a healthy 14:30 capture makes the 14:33/14:37 retries
         # no-ops for the panel, but the daily-adjust push still self-heals a

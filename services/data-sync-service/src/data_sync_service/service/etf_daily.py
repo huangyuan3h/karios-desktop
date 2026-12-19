@@ -149,6 +149,8 @@ def sync_sleeve_etfs() -> dict[str, Any]:
     pro = get_pool().pro()
     end_date = _sync_end_date(SLEEVE_ETF_TS_CODES[0])
     total = 0
+    attempted = 0
+    fetched = 0
     for ts_code in SLEEVE_ETF_TS_CODES:
         try:
             last_date = get_last_trade_date(ts_code)
@@ -158,6 +160,7 @@ def sync_sleeve_etfs() -> dict[str, Any]:
                 start_date = _date_to_yyyymmdd(last_date + timedelta(days=1))
             if start_date > end_date:
                 continue
+            attempted += 1
             df = pro.fund_daily(
                 ts_code=ts_code,
                 start_date=start_date,
@@ -165,6 +168,7 @@ def sync_sleeve_etfs() -> dict[str, Any]:
                 fields=",".join(DAILY_FIELDS),
             )
             if df is not None and not df.empty:
+                fetched += 1
                 total += upsert_from_dataframe(df)
         except Exception as exc:  # noqa: BLE001
             insert_record(
@@ -175,6 +179,10 @@ def sync_sleeve_etfs() -> dict[str, Any]:
             )
             return {"ok": False, "error": str(exc), "ts_code": ts_code, "updated": total}
         time.sleep(0.35)
+    if attempted > 0 and fetched == 0:
+        message = f"all {attempted} sleeve ETF fetches returned empty data"
+        insert_record(job_type=JOB_TYPE, success=False, last_ts_code=None, error_message=message)
+        return {"ok": False, "error": message, "updated": total, "attempted": attempted}
     insert_record(job_type=JOB_TYPE, success=True, last_ts_code=None, error_message=None)
     return {"ok": True, "updated": total}
 

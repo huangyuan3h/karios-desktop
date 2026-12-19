@@ -78,6 +78,24 @@ MULTI_ASSET_SYMBOLS = {c["symbol"] for c in CANDIDATES}
 MULTI_ASSET_TS_CODES = {c["ts"] for c in CANDIDATES}
 
 
+def sleeve_etf_bars_landed(day: str) -> bool:
+    """True when the latest sleeve-ETF bar in ``daily`` is on ``day`` (ISO date)."""
+    try:
+        from data_sync_service.db.daily import fetch_latest_trade_date_for_codes
+        from data_sync_service.service.etf_daily import SLEEVE_ETF_TS_CODES
+
+        latest = fetch_latest_trade_date_for_codes(list(SLEEVE_ETF_TS_CODES))
+        if not latest:
+            return False
+        text = str(latest).strip()
+        if len(text) == 8 and text.isdigit():
+            text = f"{text[:4]}-{text[4:6]}-{text[6:8]}"
+        return text[:10] == str(day)[:10]
+    except Exception as exc:  # noqa: BLE001 — fail closed: never mirror on unverified bars
+        logger.warning("multi-sleeve ETF freshness check failed: %s", exc)
+        return False
+
+
 def multi_key_for_symbol(symbol: str | None) -> str | None:
     """Canonical parking key for a holding symbol/ts_code (None = not parked).
 

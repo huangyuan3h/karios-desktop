@@ -20,6 +20,9 @@ def _no_real_job_records(monkeypatch: pytest.MonkeyPatch):
         "data_sync_service.scheduler._job_guard.insert_record",
         lambda *a, **k: None,
     )
+    from data_sync_service.scheduler import hk_daily_job
+
+    monkeypatch.setattr(hk_daily_job, "_trigger_hk_catchup", lambda result: None)
 
 
 MODULES = {
@@ -124,9 +127,11 @@ class TestCreateScheduler:
         class FakeScheduler:
             def __init__(self, **kwargs) -> None:  # noqa: ANN003
                 self.jobs: list[tuple] = []
+                self.job_kwargs: dict[str, dict] = {}
 
-            def add_job(self, func, trigger, id=None, replace_existing=False) -> None:  # noqa: A002, ANN001
+            def add_job(self, func, trigger, id=None, replace_existing=False, **kwargs) -> None:  # noqa: A002, ANN001
                 self.jobs.append((func, trigger, id, replace_existing))
+                self.job_kwargs[id] = kwargs
 
         monkeypatch.setattr(scheduler_pkg, "BackgroundScheduler", FakeScheduler)
         sched = scheduler_pkg.create_scheduler()
@@ -204,9 +209,11 @@ class TestCreateScheduler:
         class FakeScheduler:
             def __init__(self, **kwargs) -> None:  # noqa: ANN003
                 self.jobs: list[tuple] = []
+                self.job_kwargs: dict[str, dict] = {}
 
-            def add_job(self, func, trigger, id=None, replace_existing=False) -> None:  # noqa: A002, ANN001
+            def add_job(self, func, trigger, id=None, replace_existing=False, **kwargs) -> None:  # noqa: A002, ANN001
                 self.jobs.append((func, trigger, id, replace_existing))
+                self.job_kwargs[id] = kwargs
 
         monkeypatch.setattr(scheduler_pkg, "BackgroundScheduler", FakeScheduler)
         sched = scheduler_pkg.create_scheduler()
@@ -218,6 +225,37 @@ class TestCreateScheduler:
                 assert isinstance(trigger, DateTrigger)
                 continue
             assert isinstance(trigger, (CronTrigger, IntervalTrigger))
+
+    def test_intraday_jobs_have_short_misfire_grace_time(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class FakeScheduler:
+            def __init__(self, **kwargs) -> None:  # noqa: ANN003
+                self.jobs: list[tuple] = []
+                self.job_kwargs: dict[str, dict] = {}
+
+            def add_job(self, func, trigger, id=None, replace_existing=False, **kwargs) -> None:  # noqa: A002, ANN001
+                self.jobs.append((func, trigger, id, replace_existing))
+                self.job_kwargs[id] = kwargs
+
+        monkeypatch.setattr(scheduler_pkg, "BackgroundScheduler", FakeScheduler)
+        sched = scheduler_pkg.create_scheduler()
+        assert (
+            sched.job_kwargs["satellite_live_panel"]["misfire_grace_time"]
+            == scheduler_pkg.INTRADAY_MISFIRE_GRACE_SECONDS
+            == 15 * 60
+        )
+        for jid in (
+            "satellite_live_panel",
+            "intraday_alarm",
+            "intraday_score",
+            "trading_brief_open",
+            "trading_brief_midday",
+            "trading_brief_action",
+        ):
+            assert sched.job_kwargs[jid]["misfire_grace_time"] == 15 * 60, jid
+        # Long-running EOD jobs still inherit the 12h global default.
+        assert "misfire_grace_time" not in sched.job_kwargs["close_sync"]
 
 
 class TestStockBasicJob:
@@ -1217,6 +1255,17 @@ def _patch_today_runs(
     monkeypatch.setattr(
         scheduler_pkg, "_automation_applied_today", lambda day: bool(state["applied"])
     )
+    # Isolate the newer post-close catch-up steps from real network/DB work.
+    for _mod in (
+        "etf_daily_job",
+        "paper_trading_update_job",
+        "daily_confirm_reconcile_job",
+        "factor_live_job",
+        "factor_vault_job",
+        "sgap_decay_job",
+        "strategy_alerts_job",
+    ):
+        monkeypatch.setattr(getattr(scheduler_pkg, _mod), "run", lambda: None)
     return state
 
 

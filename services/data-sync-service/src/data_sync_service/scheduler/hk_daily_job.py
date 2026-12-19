@@ -31,6 +31,18 @@ def build_trigger() -> CronTrigger:
     return CronTrigger.from_crontab(CRON_EXPRESSION, timezone=TIMEZONE)
 
 
+def _trigger_hk_catchup(result: dict) -> None:
+    """After HK bars land, refresh stale HK scores / HK-only S-3 intake."""
+    try:
+        from data_sync_service.scheduler.watchlist_automation_job import (
+            trigger_hk_catchup_if_needed,
+        )
+
+        trigger_hk_catchup_if_needed()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("hk_daily_full_sync HK catch-up trigger failed: %s", exc)
+
+
 def run() -> None:
     result = run_guarded(JOB_ID, sync_hk_daily_full, log=logger)
     if result is None:
@@ -54,4 +66,19 @@ def run() -> None:
             r.get("last_ts_code"),
         )
 
-    record_dict_result(JOB_ID, result, ok_log=_ok, fail_log=_fail)
+    failed_count = int(result.get("failed_count") or 0)
+    failed_result = bool(result.get("ok")) and not result.get("skipped") and failed_count > 0
+    if failed_result:
+        result_to_record = {
+            **result,
+            "ok": False,
+            "error": (
+                f"partial: {failed_count} ticker(s) failed; updated={result.get('updated', 0)}"
+            ),
+        }
+        record_dict_result(JOB_ID, result_to_record, ok_log=_ok, fail_log=_fail)
+    else:
+        record_dict_result(JOB_ID, result, ok_log=_ok, fail_log=_fail)
+
+    if result.get("ok") and not result.get("skipped") and int(result.get("updated") or 0) > 0:
+        _trigger_hk_catchup(result)

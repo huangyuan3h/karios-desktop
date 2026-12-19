@@ -45,6 +45,13 @@ def _cn_today() -> str:
     return datetime.now(tz=ZoneInfo("Asia/Shanghai")).date().isoformat()
 
 
+def is_trading_day(exchange: str, cal_date: object) -> bool | None:
+    """Lazy wrapper so tests can patch this symbol or the DB helper."""
+    from data_sync_service.db.trade_calendar import is_trading_day as _is_trading_day
+
+    return _is_trading_day(exchange, cal_date)  # type: ignore[arg-type]
+
+
 def _run_ok(job: str) -> bool:
     """True when today's run for ``job`` succeeded.
 
@@ -99,7 +106,10 @@ def _self_heal(job: str, day: str) -> bool:
         elif job == "paper_trading_update":
             from data_sync_service.service.paper_trading import run_update
 
-            run_update(today_iso=day)
+            summary = run_update(today_iso=day)
+            if isinstance(summary, dict) and "error" in summary:
+                raise RuntimeError(str(summary.get("error")))
+            insert_record("paper_trading_update", success=True)
     except Exception as exc:  # noqa: BLE001
         logger.warning("paper_chain self-heal %s failed: %s", job, exc)
         insert_record(JOB_ID, success=False, error_message=f"self-heal {job} failed: {exc}")
@@ -110,6 +120,20 @@ def _self_heal(job: str, day: str) -> bool:
 
 def run() -> None:
     day = _today()
+    try:
+        from datetime import date as _date
+
+        if is_trading_day("SSE", _date.fromisoformat(day[:10])) is False:
+            insert_record(
+                JOB_ID,
+                success=True,
+                last_ts_code=f"{day}|skip",
+                error_message="not a trading day — skip",
+            )
+            logger.info("paper chain watchdog skipped %s: not a trading day", day)
+            return
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("paper_chain_watchdog trading-day check failed: %s", exc)
     close_ok = _run_ok(CLOSE_JOB)
     checks = [
         ("watchlist_automation", "score"),

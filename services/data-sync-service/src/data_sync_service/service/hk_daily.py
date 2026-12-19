@@ -211,7 +211,18 @@ def sync_hk_daily_full() -> dict[str, Any]:
         if _AK_DELAY_SECONDS > 0 and i < len(ts_codes) - 1:
             time.sleep(_AK_DELAY_SECONDS)
 
-    insert_record(job_type=JOB_TYPE, success=True, last_ts_code=None, error_message=None)
+    partial = failed_count > 0
+    error_message = (
+        f"partial: {failed_count} ticker(s) failed (updated={total_rows}, skipped={skipped_count})"
+        if partial
+        else None
+    )
+    insert_record(
+        job_type=JOB_TYPE,
+        success=not partial,
+        last_ts_code=None,
+        error_message=error_message,
+    )
     logger.info(
         "hk_daily_full_sync done: total=%s updated=%s skipped=%s failed=%s sources=%s",
         remaining,
@@ -222,6 +233,7 @@ def sync_hk_daily_full() -> dict[str, Any]:
     )
     return {
         "ok": True,
+        "partial": partial,
         "updated": total_rows,
         "skipped_count": skipped_count,
         "failed_count": failed_count,
