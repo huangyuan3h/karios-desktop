@@ -63,9 +63,22 @@ def get_settings() -> Settings:
         database_url = f"postgresql://{db_user}:{db_password}@{db_host}:{db_port}/{db_name}"
 
     # OPT-045: API version + optional API Key list (comma-separated, empty = auth disabled).
+    # New format ``label:secret:rpm:rph:rpd`` exposes the secret (parts[1]) as
+    # the bearer token; legacy colon-free entries stay verbatim.
     karios_api_version = os.getenv("KARIOS_API_VERSION", "0.1.0")
     karios_api_keys_raw = os.getenv("KARIOS_API_KEYS", "").strip()
-    karios_api_keys = tuple(k for k in karios_api_keys_raw.split(",") if k.strip())
+    karios_api_keys_list: list[str] = []
+    for entry in karios_api_keys_raw.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        if ":" in item:
+            parts = item.split(":")
+            if len(parts) >= 2 and parts[1].strip():
+                karios_api_keys_list.append(parts[1].strip())
+            continue
+        karios_api_keys_list.append(item)
+    karios_api_keys = tuple(karios_api_keys_list)
 
     return Settings(
         database_url=database_url,

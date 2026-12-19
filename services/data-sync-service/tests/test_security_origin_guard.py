@@ -102,3 +102,52 @@ def test_get_with_malicious_origin_is_read_only() -> None:
         headers={"Origin": "http://evil.example.com"},
     )
     assert resp.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# P2-13: explicit CORS allowlist (no wildcard) for local desktop + public Web
+# ---------------------------------------------------------------------------
+
+
+def test_cors_allows_local_and_public_origins() -> None:
+    allowed = [
+        "http://localhost:3000",
+        "http://127.0.0.1:4330",
+        "tauri://localhost",
+        "karios-desktop://localhost",
+        "https://karios.it-t.xyz",
+        "https://agent.it-t.xyz",
+    ]
+    for origin in allowed:
+        resp = client.options(
+            "/v1/agent/operator-book/confirm",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert resp.status_code == 200, origin
+        assert resp.headers.get("access-control-allow-origin") == origin
+
+
+def test_cors_rejects_unknown_origin() -> None:
+    resp = client.get("/healthz", headers={"Origin": "https://evil.example.com"})
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") is None
+
+    preflight = client.options(
+        "/v1/agent/operator-book/confirm",
+        headers={
+            "Origin": "https://evil.example.com",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert preflight.headers.get("access-control-allow-origin") is None
+
+
+def test_cors_honors_custom_allowed_origins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KARIOS_ALLOWED_ORIGINS", "https://custom.example.com")
+    allowed = client.get("/healthz", headers={"Origin": "https://custom.example.com"})
+    assert allowed.headers.get("access-control-allow-origin") == "https://custom.example.com"
+    rejected = client.get("/healthz", headers={"Origin": "https://karios.it-t.xyz"})
+    assert rejected.headers.get("access-control-allow-origin") is None

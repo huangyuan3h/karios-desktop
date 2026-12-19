@@ -2,7 +2,7 @@
 
 Endpoints:
 - POST /api/webhook/subscriptions   — create (secret auto-generated) or update
-- GET  /api/webhook/subscriptions   — list (secret echoed for convenience)
+- GET  /api/webhook/subscriptions   — list (HMAC secret is omitted)
 - DELETE /api/webhook/subscriptions/{id}
 - POST /api/webhook/test            — emit a test event to verify connectivity
 
@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from data_sync_service.db import webhook as webhook_db
+from data_sync_service.service.webhook_delivery import validate_webhook_url
 
 router = APIRouter(prefix="/api/webhook", tags=["webhook"])
 
@@ -48,10 +49,18 @@ class SubscriptionRequest(BaseModel):
     provider: str = Field(default="generic", pattern="^(generic|bark)$")
 
 
+def _public_subscription(item: dict[str, Any]) -> dict[str, Any]:
+    """Never echo the stored HMAC secret back on list/get reads."""
+    return {k: v for k, v in item.items() if k != "secret"}
+
+
 @router.get("/subscriptions")
 def list_subscriptions() -> dict[str, Any]:
-    """All webhook subscriptions (url + event types + enabled)."""
-    return {"ok": True, "items": webhook_db.list_subscriptions()}
+    """All webhook subscriptions (url + event types + enabled; no secret)."""
+    return {
+        "ok": True,
+        "items": [_public_subscription(item) for item in webhook_db.list_subscriptions()],
+    }
 
 
 @router.post("/subscriptions")
@@ -64,8 +73,12 @@ def create_subscription(req: SubscriptionRequest) -> dict[str, Any]:
             status_code=422,
             detail=f"unknown event type(s): {sorted(unknown)}; known: {sorted(KNOWN_EVENT_TYPES)}",
         )
+    try:
+        url = validate_webhook_url(req.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     sub = webhook_db.upsert_subscription(
-        url=req.url,
+        url=url,
         secret=req.secret or secrets.token_hex(16),
         event_types=req.event_types,
         enabled=req.enabled,

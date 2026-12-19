@@ -120,14 +120,16 @@ def post_operator_book_confirm(body: OperatorBookConfirmBody) -> dict[str, Any]:
 
     Same-day calls replace that date. The stored strategy mode is not changed.
     """
-    from data_sync_service.service.agent_daily_confirm import confirm_operator_book
+    from data_sync_service.service.agent_daily_confirm import (
+        confirm_operator_book,
+        validate_trade_date,
+    )
     from data_sync_service.service.operator_book import CHOICE_LOG, PAPER_LOG, _read_csv
 
-    day = body.tradeDate[:10]
     try:
-        date.fromisoformat(day)
+        day = validate_trade_date(body.tradeDate, field="tradeDate")
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=f"invalid tradeDate: {day}") from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         return confirm_operator_book(
             trade_date=day,
@@ -709,13 +711,19 @@ def post_daily_confirm(body: DailyConfirmBody) -> dict[str, Any]:
     existing row's decision / advice instead of appending a duplicate. Advice
     composer failure is fail-open — his confirmation is still stored.
     """
-    from data_sync_service.service.agent_daily_confirm import record_daily_confirm
+    from data_sync_service.service.agent_daily_confirm import (
+        record_daily_confirm,
+        validate_trade_date,
+    )
 
-    day = str(body.tradeDate or shanghai_today_iso())[:10]
     try:
-        date.fromisoformat(day)
+        day = validate_trade_date(
+            body.tradeDate,
+            field="tradeDate",
+            default_today=True,
+        )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=f"invalid tradeDate: {day}") from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         out = record_daily_confirm(
             trade_date=day,
@@ -749,13 +757,19 @@ def post_daily_confirm_reconcile(body: DailyConfirmReconcileBody) -> dict[str, A
     Read-only against the watchlist / user_trades. A missing input leaves the
     row ``pending`` / ``degraded``; the confirmation row is never deleted.
     """
-    from data_sync_service.service.agent_daily_confirm import reconcile_pending
+    from data_sync_service.service.agent_daily_confirm import (
+        reconcile_pending,
+        validate_trade_date,
+    )
 
-    day = str(body.tradeDate or shanghai_today_iso())[:10]
     try:
-        date.fromisoformat(day)
+        day = validate_trade_date(
+            body.tradeDate,
+            field="tradeDate",
+            default_today=True,
+        )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=f"invalid tradeDate: {day}") from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         out = reconcile_pending(
             trade_date=day,
