@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
 """Replay the S-3 backtest engine's exact trade list into the paper book.
 
+2026-12-19 decision (audit #3, option A): the HK live paper ledger is
+canonical. HK rows (source='S3HK') are written by the 17:42 live intake and
+must not be overwritten by a backtest replay. This script is therefore
+non-destructive by default and refuses to touch paper_trades unless the
+operator explicitly opts in:
+  - every rebuild requires --force-rebuild;
+  - an S3HK (--market HK) rebuild additionally requires --allow-hk-overwrite.
+
+Historical context:
 User decision (2026-08-14): the backtest is the source of truth — the paper
 book must mirror the engine's trajectory exactly, so paper results are
 directly comparable to the backtest numbers (and C4 twin-trade gaps are
 eliminated by construction).
 
-What this does:
+What this does when explicitly authorized:
   1. Runs simulate() over [start, end] for the chosen market using the
      S-3/HK-S-3 baseline configs (same code paths as run_walk_forward).
   2. Rebuilds paper_trades rows with source='S3' / 'S3HK' ONLY:
@@ -17,8 +26,13 @@ What this does:
   3. Sleeve = engine position_pct (0.10), score/why copied from the engine.
 
 Usage:
+  # Default run: prints what would be rebuilt and refuses without touching DB.
   PYTHONPATH=src python3 scripts/mirror_backtest_to_paper.py --market HK
-  PYTHONPATH=src python3 scripts/mirror_backtest_to_paper.py --market CN --start 2026-03-01
+  # Explicit destructive rebuild (CN only; HK also needs --allow-hk-overwrite):
+  PYTHONPATH=src python3 scripts/mirror_backtest_to_paper.py --market CN \
+      --start 2026-03-01 --force-rebuild
+  PYTHONPATH=src python3 scripts/mirror_backtest_to_paper.py --market HK \
+      --force-rebuild --allow-hk-overwrite
   # --backup writes the pre-rebuild S3* rows to data/paper_backup_<ts>.json
 
 Window start MUST match the reconciliation/audit window (WINDOWS['valid']
@@ -56,7 +70,35 @@ from data_sync_service.service.backtest_engine import (  # noqa: E402
 END_OF_WINDOW = "end_of_window"
 
 
-def _delete_source_rows(source: str) -> None:
+def _refusal_reason(source: str, *, force_rebuild: bool, allow_hk_overwrite: bool) -> str | None:
+    """Return a refusal message when a destructive rebuild is not authorized."""
+    if not force_rebuild:
+        return (
+            f"refusing to delete/rewrite {source} rows in paper_trades: destructive rebuild "
+            "is disabled by default. Paper book untouched. Pass --force-rebuild to opt in "
+            "(the HK live paper ledger is canonical since 2026-12-19, audit #3 option A; "
+            "S3HK additionally requires --allow-hk-overwrite)."
+        )
+    if source == SOURCE_S3_HK and not allow_hk_overwrite:
+        return (
+            "refusing to overwrite S3HK rows: the HK live paper ledger is canonical "
+            "(2026-12-19, audit #3 option A). Paper book untouched. Pass --allow-hk-overwrite "
+            "in addition to --force-rebuild for an intentional backtest replay."
+        )
+    return None
+
+
+def _delete_source_rows(
+    source: str,
+    *,
+    force_rebuild: bool = False,
+    allow_hk_overwrite: bool = False,
+) -> None:
+    reason = _refusal_reason(
+        source, force_rebuild=force_rebuild, allow_hk_overwrite=allow_hk_overwrite
+    )
+    if reason is not None:
+        raise RuntimeError(reason)
     from data_sync_service.db import get_connection
 
     with get_connection() as conn:
@@ -75,14 +117,37 @@ def _backup(source: str, out: Path) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--market", default="HK", choices=("CN", "HK"))
-    ap.add_argument("--start", default="2026-03-01", help="Engine window start (default WINDOWS['valid'] start 2026-03-01 — must match reconciliation/audit)")
+    ap.add_argument(
+        "--start",
+        default="2026-03-01",
+        help="Engine window start (default WINDOWS['valid'] start 2026-03-01 — must match reconciliation/audit)",
+    )
     ap.add_argument("--end", help="Engine window end (default today)")
     ap.add_argument("--no-backup", action="store_true")
+    ap.add_argument(
+        "--force-rebuild",
+        action="store_true",
+        help="Explicit opt-in for the destructive DELETE + replay of source S3/S3HK rows.",
+    )
+    ap.add_argument(
+        "--allow-hk-overwrite",
+        action="store_true",
+        help="Second explicit override required to overwrite S3HK (HK live paper ledger is canonical).",
+    )
     args = ap.parse_args()
 
     end = args.end or date.today().isoformat()
     base = HK_S3_CONFIG if args.market == "HK" else S3_CONFIG
     source = SOURCE_S3_HK if args.market == "HK" else SOURCE_S3
+
+    reason = _refusal_reason(
+        source,
+        force_rebuild=args.force_rebuild,
+        allow_hk_overwrite=args.allow_hk_overwrite,
+    )
+    if reason is not None:
+        print(reason)
+        return 1
 
     cfg = BacktestConfig(start_date=args.start, end_date=end, **base)
     run = simulate(cfg, data=BacktestData(cfg))
@@ -95,10 +160,18 @@ def main() -> int:
     print(f"closed trades: {len(run.trades)} · final holding: {len(last_snapshot)}")
 
     if not args.no_backup:
-        out = Path(__file__).resolve().parents[1] / "data" / f"paper_backup_{source}_{date.today().isoformat()}.json"
+        out = (
+            Path(__file__).resolve().parents[1]
+            / "data"
+            / f"paper_backup_{source}_{date.today().isoformat()}.json"
+        )
         _backup(source, out)
 
-    _delete_source_rows(source)
+    _delete_source_rows(
+        source,
+        force_rebuild=args.force_rebuild,
+        allow_hk_overwrite=args.allow_hk_overwrite,
+    )
     inserted = closed = skipped = 0
 
     # 1) Engine trades (both closed and window-end leftovers).
@@ -119,16 +192,19 @@ def main() -> int:
             continue
         inserted += 1
         if t.close_reason != END_OF_WINDOW:
-            closed += close_paper_trade(
-                trade_id=row["id"],
-                close_date=t.close_date,
-                close_price=t.close_price,
-                pnl_pct=t.pnl_pct,
-                holding_days=t.holding_days,
-                close_reason=t.close_reason,
-                gross_pnl_pct=t.gross_pnl_pct,
-                costs_pct=t.costs_pct,
-            ) is not None
+            closed += (
+                close_paper_trade(
+                    trade_id=row["id"],
+                    close_date=t.close_date,
+                    close_price=t.close_price,
+                    pnl_pct=t.pnl_pct,
+                    holding_days=t.holding_days,
+                    close_reason=t.close_reason,
+                    gross_pnl_pct=t.gross_pnl_pct,
+                    costs_pct=t.costs_pct,
+                )
+                is not None
+            )
 
     # 2) Open positions the engine still holds at the window end (their
     #    'end_of_window' trades are in run.trades, but that close is an
@@ -137,7 +213,9 @@ def main() -> int:
     open_syms = sorted(last_snapshot)
     print(f"final open {len(open_syms)}:")
     for s in open_syms:
-        print(f"  {s} entry={last_snapshot[s]['entry_date']} score={last_snapshot[s].get('score_at_entry')}")
+        print(
+            f"  {s} entry={last_snapshot[s]['entry_date']} score={last_snapshot[s].get('score_at_entry')}"
+        )
     return 0
 
 

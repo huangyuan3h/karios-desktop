@@ -397,9 +397,9 @@ def create_scheduler() -> BackgroundScheduler:
         id=paper_s3_intake_job.JOB_ID,
         replace_existing=True,
     )
-    # Backtest mirror (2026-08-14): replay the engine trajectory into the
-    # paper book daily — the backtest is the source of truth (runs after
-    # hk_daily_full_sync so today's HK bars are settled).
+    # Backtest mirror — disabled 2026-12-19 (audit #3 option A): kept
+    # registered as a no-op so existing health/log references stay valid;
+    # the HK live paper ledger is canonical.
     scheduler.add_job(
         paper_backtest_mirror_job.run,
         paper_backtest_mirror_job.build_trigger(),
@@ -738,8 +738,8 @@ def catchup_missed_eod_chain() -> None:
             logger.warning(
                 "eod chain catchup: cn_industry_post_close_sync run failed", exc_info=True
             )
-    # paper_backtest_mirror cron: 18:05 — 18:10 avoids the race; needs the
-    # daily HK bars (hk_daily_full_sync 17:30) which close_sync guards imply.
+    # paper_backtest_mirror cron: 18:05 — kept for record continuity; run()
+    # is a no-op since 2026-12-19 (audit #3 option A).
     if (now.hour, now.minute) >= (18, 10) and not already("paper_backtest_mirror"):
         logger.info("eod chain catchup: paper_backtest_mirror missed (restart) — re-running")
         try:
