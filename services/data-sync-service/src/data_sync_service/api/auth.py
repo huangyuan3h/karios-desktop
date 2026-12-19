@@ -62,6 +62,7 @@ async def require_api_key(
 
     # Load root .env (config._load_env) before parsing the key env var.
     settings = get_settings()
+    quota_tracker = None
     try:
         from .key_quota import keys_from_env, quota_tracker
 
@@ -94,6 +95,6 @@ async def require_api_key(
             headers={"WWW-Authenticate": "Bearer"},
         )
     matched = next((key for key in api_keys if key.secret == token), None)
-    if matched is not None:
+    if matched is not None and quota_tracker is not None:
         # Per-key rpm/rph/rpd quota (OPT-051); unlimited/legacy entries no-op.
         quota_tracker.check_and_record(matched)
