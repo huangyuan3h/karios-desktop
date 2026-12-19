@@ -44,8 +44,8 @@ http://:8443 {
 }
 
 # Dedicated agent door: never serves UI, /api, /ai, /docs or arbitrary writes.
-# GET/HEAD on /v1/* plus the one settings read; the only non-GET exception is
-# the existing confirmation logbook POST (no order / position mutation).
+# GET/HEAD on /v1/* plus the one settings read; the only non-GET exceptions are
+# the confirmation logbook POSTs (no order / position mutation).
 http://:8444 {
 	bind 127.0.0.1
 	log {
@@ -71,7 +71,7 @@ http://:8444 {
 
 	@agent_confirm {
 		method POST
-		path /v1/agent/daily-confirm
+		path /v1/agent/daily-confirm /v1/agent/operator-book/confirm
 		header Authorization "Bearer {$KARIOS_AGENT_READ_KEY}"
 	}
 	handle @agent_confirm {
