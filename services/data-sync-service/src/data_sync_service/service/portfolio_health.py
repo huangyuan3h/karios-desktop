@@ -943,7 +943,7 @@ def _pyramided_symbols() -> set[str]:
 
     out: set[str] = set()
     try:
-        for r in list_paper_trades(status="open"):
+        for r in list_paper_trades(status="open", limit=1000):
             if r.get("source") == "S3" and "pyramid-add" in str(r.get("whyAtEntry") or ""):
                 out.add(str(r.get("symbol") or ""))
     except Exception as exc:  # noqa: BLE001

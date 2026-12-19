@@ -283,6 +283,21 @@ def test_detect_line_ops_trail_climb_and_expiry() -> None:
     assert ops["expire_soon"] == 3
 
 
+def test_pyramided_symbols_requests_full_open_book(monkeypatch):
+    seen: list[dict] = []
+
+    def _fake_list(**kwargs):
+        seen.append(kwargs)
+        return [
+            {"source": "S3", "symbol": "CN:600001", "whyAtEntry": "S-3 pyramid-add"},
+            {"source": "S3", "symbol": "CN:600002", "whyAtEntry": "S-3 main"},
+        ]
+
+    monkeypatch.setattr("data_sync_service.db.paper_trading.list_paper_trades", _fake_list)
+    assert ph._pyramided_symbols() == {"CN:600001"}
+    assert seen == [{"status": "open", "limit": 1000}]
+
+
 def test_detect_line_ops_stop_up_on_pyramid() -> None:
     ops = ph._detect_line_ops(
         prev_trail=36.828,

@@ -524,7 +524,8 @@ def test_run_update_closes_on_max_hold(monkeypatch) -> None:
     import data_sync_service.db.paper_trading as pt_db_mod
 
     monkeypatch.setattr(pt_db_mod, "MAX_HOLD_DAYS", 5)
-    open_rows = [{**_OPEN_ROW, "entryPrice": 10.0, "entryDate": "2026-08-01"}]
+    # 5 SSE trading days: 07-31, 08-03, 08-04, 08-05, 08-06 (entry 07-30).
+    open_rows = [{**_OPEN_ROW, "entryPrice": 10.0, "entryDate": "2026-07-30"}]
     bars = {"000001.SZ": [("2026-08-06", 10.3, 10.3, 10.2, 10.3, 1000)]}  # +3% (no stop)
     p1, p2, p3, p4 = _patched_run_update(open_rows, bars)
     with (
@@ -1009,10 +1010,25 @@ def test_compute_stats_handles_empty() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_holding_days_for_calendar_diff() -> None:
+def test_holding_days_for_calendar_diff(monkeypatch) -> None:
+    from datetime import date
+
+    from data_sync_service.db import trade_calendar
     from data_sync_service.service.paper_trading import _holding_days_for
 
-    assert _holding_days_for("2026-08-01", "2026-08-06") == 5
+    def _fake_opens(*, exchange, start_date, end_date):
+        assert exchange == "SSE"
+        all_days = [
+            date(2026, 8, 3),
+            date(2026, 8, 4),
+            date(2026, 8, 5),
+            date(2026, 8, 6),
+        ]
+        return [d for d in all_days if start_date <= d <= end_date]
+
+    monkeypatch.setattr(trade_calendar, "get_open_dates", _fake_opens)
+    # Weekend 08-01 → 08-06: four SSE sessions after entry.
+    assert _holding_days_for("2026-08-01", "2026-08-06") == 4
     assert _holding_days_for("2026-08-04", "2026-08-06") == 2
     assert _holding_days_for("2026-08-06", "2026-08-06") == 0
     # Bad inputs are clamped to 0 instead of raising.
@@ -1187,25 +1203,54 @@ def test_run_intake_insert_side_not_leaked_from_last_change() -> None:
     assert inserted and inserted[0]["side"] == "BUY"
 
 
-def test_holding_days_calendar_semantics() -> None:
-    """H6: _holding_days_for counts CALENDAR days (documented v0 trade-off;
-    a weekend is 2-3 days, same-week same-day is 0)."""
+def test_holding_days_calendar_semantics(monkeypatch) -> None:
+    """_holding_days_for counts SSE trading days; calendar days only when the
+    trade_calendar lookup fails or returns empty."""
+    from datetime import date
+
+    from data_sync_service.db import trade_calendar
     from data_sync_service.service.paper_trading import _holding_days_for
 
+    def _fake_opens(*, exchange, start_date, end_date):
+        all_days = [
+            date(2026, 8, 3),
+            date(2026, 8, 4),
+            date(2026, 8, 5),
+            date(2026, 8, 6),
+            date(2026, 8, 7),
+            date(2026, 8, 10),
+        ]
+        return [d for d in all_days if start_date <= d <= end_date]
+
+    monkeypatch.setattr(trade_calendar, "get_open_dates", _fake_opens)
     # Same day → 0
     assert _holding_days_for("2026-08-03", "2026-08-03") == 0
-    # Next calendar day → 1
+    # Next trading day → 1
     assert _holding_days_for("2026-08-03", "2026-08-04") == 1
-    # Cross-weekend: Friday → Monday = 3 calendar days
-    assert _holding_days_for("2026-08-07", "2026-08-10") == 3
-    # Cross-month: 07-31 → 08-03 = 3
-    assert _holding_days_for("2026-07-31", "2026-08-03") == 3
+    # Cross-weekend: Friday → Monday counts 1 trading session (not 3 calendar)
+    assert _holding_days_for("2026-08-07", "2026-08-10") == 1
+    # Cross-month: 07-31 → 08-03 = 1 trading session
+    assert _holding_days_for("2026-07-31", "2026-08-03") == 1
     # Invalid dates → 0 (no crash)
     assert _holding_days_for("", "2026-08-03") == 0
     assert _holding_days_for("2026-08-03", "garbage") == 0
     assert _holding_days_for(None, "2026-08-03") == 0
     # Reverse order → clamped to 0
     assert _holding_days_for("2026-08-10", "2026-08-03") == 0
+
+
+def test_holding_days_falls_back_to_calendar_on_lookup_failure(monkeypatch) -> None:
+    from data_sync_service.db import trade_calendar
+    from data_sync_service.service.paper_trading import _holding_days_for
+
+    def _boom(*, exchange, start_date, end_date):
+        raise RuntimeError("calendar down")
+
+    monkeypatch.setattr(trade_calendar, "get_open_dates", _boom)
+    assert _holding_days_for("2026-08-03", "2026-08-06") == 3
+
+    monkeypatch.setattr(trade_calendar, "get_open_dates", lambda **_kw: [])
+    assert _holding_days_for("2026-08-03", "2026-08-06") == 3
 
 
 # ---------------------------------------------------------------------------
@@ -1366,7 +1411,7 @@ def test_run_update_registry_failure_never_pool_exits() -> None:
         ),
         patch(
             "data_sync_service.service.paper_trading.fetch_last_ohlcv_batch",
-            return_value={"000001.SZ": [("2026-08-01", 12.0, 12.0, 11.9, 12.0, 1000)]},
+            return_value={"000001.SZ": [("2026-08-08", 12.0, 12.0, 11.9, 12.0, 1000)]},
         ),
         patch(
             "data_sync_service.db.watchlist_automation.list_registry",
@@ -1538,3 +1583,315 @@ def test_run_update_env_shorten_ignores_non_uptrend(monkeypatch) -> None:
     assert summary["closed"] == 0
     mock_close.assert_not_called()
     mock_update.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Audit 2 regressions: S-3 exit alignment (T+1 / limit-down / cascade),
+# stale bars, ATR window + regime date.
+# ---------------------------------------------------------------------------
+
+
+def test_run_update_cn_t1_blocks_same_day_exit() -> None:
+    """A CN leg cannot be sold on its entry/fill day (A-share T+1)."""
+    row = {
+        **_OPEN_ROW,
+        "source": "S3",
+        "market": "CN",
+        "entryDate": "2026-08-06",
+        "entryPrice": 10.0,
+    }
+    bars = {"000001.SZ": [("2026-08-06", 9.0, 9.0, 9.0, 9.0, 1000)]}
+    p1, p2, p3, p4 = _patched_run_update([row], bars)
+    with (
+        p1,
+        p2,
+        p3,
+        p4,
+        patch("data_sync_service.service.paper_trading.pt_db.close_paper_trade") as mock_close,
+        patch(
+            "data_sync_service.service.paper_trading.pt_db.update_paper_trade_price"
+        ) as mock_update,
+    ):
+        from data_sync_service.service.paper_trading import run_update
+
+        summary = run_update(today_iso="2026-08-06")
+    assert summary["closed"] == 0
+    mock_close.assert_not_called()
+    assert mock_update.called
+    assert mock_update.call_args.kwargs["holding_days"] == 0
+
+
+def test_run_update_cn_limit_down_defers_exit() -> None:
+    """Limit-down close (10% board) is unexecutable: roll the exit forward."""
+    row = {
+        **_OPEN_ROW,
+        "source": "S3",
+        "market": "CN",
+        "entryDate": "2026-08-01",
+        "entryPrice": 10.0,
+    }
+    bars = {
+        "000001.SZ": [
+            ("2026-08-05", 10.0, 10.0, 10.0, 10.0, 1000),
+            ("2026-08-06", 9.0, 9.0, 9.0, 9.0, 1000),  # -10% limit-down
+        ]
+    }
+    p1, p2, p3, p4 = _patched_run_update([row], bars)
+    with (
+        p1,
+        p2,
+        p3,
+        p4,
+        patch("data_sync_service.service.paper_trading.pt_db.close_paper_trade") as mock_close,
+        patch(
+            "data_sync_service.service.paper_trading.pt_db.update_paper_trade_price"
+        ) as mock_update,
+    ):
+        from data_sync_service.service.paper_trading import run_update
+
+        summary = run_update(today_iso="2026-08-06")
+    assert summary["closed"] == 0
+    mock_close.assert_not_called()
+    assert mock_update.called
+
+
+def test_run_update_cn_limit_down_20pct_board() -> None:
+    """300 board has a 20% limit: a -15% close is still sellable (stop fires)."""
+    row = {
+        **_OPEN_ROW,
+        "symbol": "CN:300001",
+        "source": "S3",
+        "market": "CN",
+        "entryDate": "2026-08-01",
+        "entryPrice": 10.0,
+    }
+    bars = {
+        "300001.SZ": [
+            ("2026-08-05", 10.0, 10.0, 10.0, 10.0, 1000),
+            ("2026-08-06", 8.5, 8.5, 8.5, 8.5, 1000),  # -15%, beyond 10% but not 20%
+        ]
+    }
+    p1, p2, p3, p4 = _patched_run_update([row], bars)
+    with (
+        p1,
+        p2,
+        p3,
+        p4,
+        patch(
+            "data_sync_service.service.paper_trading.pt_db.close_paper_trade",
+            return_value={**row, "status": "closed", "close_reason": "stop_hit"},
+        ) as mock_close,
+    ):
+        from data_sync_service.service.paper_trading import run_update
+
+        summary = run_update(today_iso="2026-08-06")
+    assert summary["closed"] == 1
+    assert mock_close.call_args.kwargs["close_reason"] == "stop_hit"
+
+
+def test_run_update_cn_st_limit_down_defers_exit() -> None:
+    """ST names have a 5% limit-down: a -5% close defers the exit."""
+    row = {
+        **_OPEN_ROW,
+        "source": "S3",
+        "market": "CN",
+        "entryDate": "2026-08-01",
+        "entryPrice": 10.0,
+    }
+    bars = {
+        "000001.SZ": [
+            ("2026-08-05", 10.0, 10.0, 10.0, 10.0, 1000),
+            ("2026-08-06", 9.5, 9.5, 9.5, 9.5, 1000),  # -5% ST limit-down
+        ]
+    }
+    p1, p2, p3, p4 = _patched_run_update([row], bars)
+    with (
+        p1,
+        p2,
+        p3,
+        p4,
+        patch(
+            "data_sync_service.db.stock_basic.fetch_names",
+            return_value={"000001.SZ": "ST某某"},
+        ),
+        patch("data_sync_service.service.paper_trading.pt_db.close_paper_trade") as mock_close,
+        patch(
+            "data_sync_service.service.paper_trading.pt_db.update_paper_trade_price"
+        ) as mock_update,
+    ):
+        from data_sync_service.service.paper_trading import run_update
+
+        summary = run_update(today_iso="2026-08-06")
+    assert summary["closed"] == 0
+    mock_close.assert_not_called()
+    assert mock_update.called
+
+
+def test_run_update_skips_stale_bar_rows() -> None:
+    """bars[-1] older than today (stale/suspended) must not update or close."""
+    row = {
+        **_OPEN_ROW,
+        "source": "S3",
+        "market": "CN",
+        "entryDate": "2026-08-01",
+        "entryPrice": 10.0,
+    }
+    bars = {"000001.SZ": [("2026-08-05", 9.0, 9.0, 9.0, 9.0, 1000)]}  # yesterday
+    p1, p2, p3, p4 = _patched_run_update([row], bars)
+    with (
+        p1,
+        p2,
+        p3,
+        p4,
+        patch("data_sync_service.service.paper_trading.pt_db.close_paper_trade") as mock_close,
+        patch(
+            "data_sync_service.service.paper_trading.pt_db.update_paper_trade_price"
+        ) as mock_update,
+    ):
+        from data_sync_service.service.paper_trading import run_update
+
+        summary = run_update(today_iso="2026-08-06")
+    assert summary["updated"] == 0 and summary["closed"] == 0
+    mock_update.assert_not_called()
+    mock_close.assert_not_called()
+
+
+def test_run_update_cascades_pyramid_add_child_on_parent_exit() -> None:
+    """When the main S-3 leg closes, its open pyramid-add child closes too."""
+    main = {
+        **_OPEN_ROW,
+        "id": "main-1",
+        "source": "S3",
+        "market": "CN",
+        "entryDate": "2026-08-01",
+        "entryPrice": 10.0,
+        "whyAtEntry": "S-3 score 90",
+    }
+    add = {
+        **_OPEN_ROW,
+        "id": "add-1",
+        "source": "S3",
+        "market": "CN",
+        "entryDate": "2026-08-02",
+        "entryPrice": 10.5,
+        "whyAtEntry": "S-3 pyramid-add (main leg +5%)",
+    }
+    bars = {"000001.SZ": [("2026-08-06", 9.0, 9.0, 9.0, 9.0, 1000)]}
+    p1, p2, p3, p4 = _patched_run_update([main, add], bars)
+    with (
+        p1,
+        p2,
+        p3,
+        p4,
+        patch(
+            "data_sync_service.service.paper_trading.pt_db.close_paper_trade",
+            return_value={"status": "closed"},
+        ) as mock_close,
+        patch(
+            "data_sync_service.service.paper_trading.pt_db.update_paper_trade_price"
+        ) as mock_update,
+    ):
+        from data_sync_service.service.paper_trading import run_update
+
+        summary = run_update(today_iso="2026-08-06")
+    assert summary["closed"] == 2
+    assert summary["closeReasons"]["stop_hit"] == 2
+    mock_update.assert_not_called()
+    by_id = {c.kwargs["trade_id"]: c.kwargs for c in mock_close.call_args_list}
+    assert set(by_id) == {"main-1", "add-1"}
+    assert by_id["add-1"]["close_price"] == by_id["main-1"]["close_price"]
+    assert by_id["add-1"]["close_date"] == by_id["main-1"]["close_date"]
+    assert by_id["add-1"]["close_reason"] == by_id["main-1"]["close_reason"]
+
+
+def test_run_update_fetches_enough_bars_for_late_atr_window(monkeypatch) -> None:
+    """P2-2: lookback covers MAX_HOLD + 15 pre-entry ATR bars (+ buffer)."""
+    import data_sync_service.db.paper_trading as pt_db_mod
+
+    captured: dict = {}
+
+    def _fake_fetch(ts_codes, days):
+        captured["days"] = days
+        return {}
+
+    monkeypatch.setattr(
+        pt_db_mod,
+        "get_open_paper_trades",
+        lambda: [
+            {
+                **_OPEN_ROW,
+                "source": "S3",
+                "market": "CN",
+                "entryPrice": 10.0,
+                "entryDate": "2026-06-01",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "data_sync_service.service.paper_trading.fetch_last_ohlcv_batch",
+        _fake_fetch,
+    )
+    monkeypatch.setattr(
+        "data_sync_service.db.watchlist_automation.list_registry",
+        lambda: [],
+    )
+    from data_sync_service.service.paper_trading import run_update
+
+    run_update(today_iso="2026-08-06")
+    assert captured["days"] >= max(pt_db_mod.MAX_HOLD_DAYS, 60) + 15
+
+
+def test_run_update_passes_today_to_regime_lookup(monkeypatch) -> None:
+    seen: list = []
+    pre = [(f"2026-07-{20 + i:02d}", 10.0, 10.2, 9.7, 10.0, 100) for i in range(8)]
+    bars = {
+        "000001.SZ": pre
+        + [
+            ("2026-08-05", 10.0, 10.1, 9.9, 10.0, 100),
+            ("2026-08-06", 9.5, 9.6, 9.3, 9.4, 100),
+        ]
+    }
+    row = {
+        **_OPEN_ROW,
+        "source": "S3",
+        "market": "CN",
+        "entryPrice": 10.0,
+        "entryDate": "2026-08-05",
+    }
+    monkeypatch.setattr(
+        "data_sync_service.service.paper_trading._cn_regime_today",
+        lambda day=None: seen.append(day) or "Weak",
+    )
+    p1, p2, p3, p4 = _patched_run_update([row], bars)
+    with (
+        p1,
+        p2,
+        p3,
+        p4,
+        patch(
+            "data_sync_service.service.paper_trading.pt_db.close_paper_trade",
+            return_value={"status": "closed"},
+        ),
+        patch("data_sync_service.service.paper_trading.pt_db.update_paper_trade_price"),
+    ):
+        from data_sync_service.service.paper_trading import run_update
+
+        run_update(today_iso="2026-08-06")
+    assert seen == ["2026-08-06"]
+
+
+def test_cn_regime_today_uses_passed_date(monkeypatch) -> None:
+    from data_sync_service.service import backtest_engine
+    from data_sync_service.service.paper_trading import _cn_regime_today
+
+    captured: dict = {}
+
+    def _fake_load(cfg, days):
+        captured["start"] = cfg.start_date
+        captured["end"] = cfg.end_date
+        captured["days"] = days
+        return {"2026-08-06": "Strong"}
+
+    monkeypatch.setattr(backtest_engine, "_load_regime_by_day", _fake_load)
+    assert _cn_regime_today("2026-08-06") == "Strong"
+    assert captured == {"start": "2026-08-06", "end": "2026-08-06", "days": ["2026-08-06"]}

@@ -163,6 +163,52 @@ def test_paper_holdings_includes_legacy_null_source_stock_rows(monkeypatch) -> N
     assert holds["CN:600002"]["source"] == "S3"
 
 
+def test_paper_holdings_includes_pending_next_open_on_signal_day(monkeypatch) -> None:
+    """P1-10: next_open row (entryDate D+1) counts as held on signal day D."""
+    rows = [
+        {
+            "symbol": "CN:600001",
+            "source": "S3",
+            "status": "open",
+            "entryDate": "2026-08-08",  # fills T+1 after signal day 08-07
+            "market": "CN",
+            "signalSnapshot": {"entryMode": "next_open", "signalDate": "2026-08-07"},
+        }
+    ]
+    monkeypatch.setattr(recon, "list_paper_trades", lambda **_kwargs: rows)
+    assert set(recon._paper_holdings_on("2026-08-07")) == {"CN:600001"}
+    # Before signal day: not held yet.
+    assert recon._paper_holdings_on("2026-08-06") == {}
+    # On/after entry day: normal open-row rule keeps it held.
+    assert set(recon._paper_holdings_on("2026-08-08")) == {"CN:600001"}
+
+
+def test_paper_holdings_excludes_next_open_closed_on_or_before_day(monkeypatch) -> None:
+    rows = [
+        {
+            "symbol": "CN:600001",
+            "source": "S3",
+            "status": "closed",
+            "entryDate": "2026-08-08",
+            "closeDate": "2026-08-07",
+            "market": "CN",
+            "signalSnapshot": {"entryMode": "next_open", "signalDate": "2026-08-07"},
+        },
+        {
+            "symbol": "CN:600002",
+            "source": "S3",
+            "status": "closed",
+            "entryDate": "2026-08-08",
+            "closeDate": "2026-08-10",
+            "market": "CN",
+            "signalSnapshot": {"entryMode": "next_open", "signalDate": "2026-08-07"},
+        },
+    ]
+    monkeypatch.setattr(recon, "list_paper_trades", lambda **_kwargs: rows)
+    holds = recon._paper_holdings_on("2026-08-07")
+    assert set(holds) == {"CN:600002"}
+
+
 def test_reconcile_day_ignores_parking_etf(monkeypatch) -> None:
     """Parking legs are a separate sleeve, not S-3 drift (2026-09-17 audit).
 

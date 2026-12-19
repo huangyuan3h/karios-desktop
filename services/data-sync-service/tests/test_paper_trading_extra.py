@@ -260,7 +260,7 @@ class TestRunUpdate:
             monkeypatch,
             closes={
                 "600519.SH": [],
-                "000001.SZ": [("2026-08-06", 1, 1, 1, "abc", 100)],
+                "000001.SZ": [("2026-08-07", 1, 1, 1, "abc", 100)],
             },
             registry=[{"symbol": "CN:600519", "positionPct": 20}],
         )
@@ -280,7 +280,7 @@ class TestRunUpdate:
         monkeypatch.setattr(pt_db, "update_paper_trade_price", Mock())
         _patch_all(
             monkeypatch,
-            closes={"600519.SH": [("2026-08-06", 1, 1, 1, 10.5, 100)]},
+            closes={"600519.SH": [("2026-08-07", 1, 1, 1, 10.5, 100)]},
             raise_registry=True,
         )
         out = pt.run_update(today_iso="2026-08-07")
@@ -320,7 +320,7 @@ class TestRunUpdate:
         )
         _patch_all(
             monkeypatch,
-            closes={"600519.SH": [("2026-08-06", 1, 1, 1, 9.0, 100)]},
+            closes={"600519.SH": [("2026-08-07", 1, 1, 1, 9.0, 100)]},
         )
         out = pt.run_update(today_iso="2026-08-07")
         assert out["closed"] == 0 and out["updated"] == 0
@@ -342,7 +342,7 @@ class TestRunUpdate:
         )
         _patch_all(
             monkeypatch,
-            closes={"600519.SH": [("2026-08-06", 1, 1, 1, 10.5, 100)]},
+            closes={"600519.SH": [("2026-08-07", 1, 1, 1, 10.5, 100)]},
             registry=[{"symbol": "CN:600519", "positionPct": 20}],
         )
         out = pt.run_update(today_iso="2026-08-07")
@@ -362,7 +362,7 @@ class TestRunUpdate:
         monkeypatch.setattr(pt_db, "update_paper_trade_price", upd)
         _patch_all(
             monkeypatch,
-            closes={"600519.SH": [("2026-08-06", 1, 1, 1, 10.5, 100)]},
+            closes={"600519.SH": [("2026-08-07", 1, 1, 1, 10.5, 100)]},
             registry=[{"symbol": "CN:600519", "positionPct": 20}],
         )
         out = pt.run_update(today_iso="2026-08-07")
@@ -495,7 +495,7 @@ class TestComputeStats:
         monkeypatch.setattr(pt_db, "close_paper_trade", close)
         _patch_all(
             monkeypatch,
-            closes={"600519.SH": [("2026-08-06", 1, 1, 1, 11.5, 100)]},
+            closes={"600519.SH": [("2026-08-07", 1, 1, 1, 11.5, 100)]},
             registry=[{"symbol": "CN:600519", "positionPct": 20}],
         )
         out = pt.run_update(today_iso="2026-08-07")
@@ -733,7 +733,7 @@ class TestS3StrongATRStop:
         close = Mock()
         monkeypatch.setattr(pt_db, "update_paper_trade_price", upd)
         monkeypatch.setattr(pt_db, "close_paper_trade", close)
-        monkeypatch.setattr(pt, "_cn_regime_today", lambda: regime)
+        monkeypatch.setattr(pt, "_cn_regime_today", lambda *args, **kwargs: regime)
         _patch_all(monkeypatch, registry=[])
         closes = {"600519.SH": bars}
         monkeypatch.setattr(pt, "fetch_last_ohlcv_batch", lambda codes, days: closes)
