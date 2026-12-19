@@ -128,9 +128,7 @@ export function pullStrategyModeFromServer(): Promise<void> {
   pullInFlight = (async () => {
     try {
       const { apiGetJson } = await import('@/lib/api/client');
-      const body = await apiGetJson<{ ok?: boolean; mode?: unknown }>(
-        '/settings/strategy-mode',
-      );
+      const body = await apiGetJson<{ ok?: boolean; mode?: unknown }>('/settings/strategy-mode');
       if (!body || body.ok === false) return;
       const mode = body.mode;
       if (!isStrategyMode(mode)) return;
