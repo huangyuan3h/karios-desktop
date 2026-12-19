@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import urllib.error
 
 import pytest
 from fastapi import HTTPException
@@ -171,3 +172,137 @@ class TestDelivery:
         assert captured["url"] == "https://api.day.app/device-key"
         assert captured["body"]["title"].startswith("📋 执行卡")
         assert "A股" in captured["body"]["body"]
+
+
+# ---------------------------------------------------------------------------
+# P2-13: webhook SSRF validation + secret masking + no redirects
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8001/hook",
+        "http://127.1/hook",
+        "http://2130706433/hook",
+        "http://localhost:8001/hook",
+        "http://foo.local/hook",
+        "http://10.0.0.5/hook",
+        "http://172.16.0.5/hook",
+        "http://192.168.1.5/hook",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::1]:8001/hook",
+        "http://0.0.0.0/hook",
+        "http://224.0.0.1/hook",
+        "http://240.0.0.1/hook",
+        "http://user:pass@example.com/hook",
+        "file:///etc/passwd",
+        "ftp://example.com/hook",
+    ],
+)
+def test_create_subscription_rejects_ssrf_urls(url: str) -> None:
+    with pytest.raises(HTTPException) as exc:
+        wr.create_subscription(wr.SubscriptionRequest(url=url, event_types=["job_failed"]))
+    assert exc.value.status_code == 422
+
+
+def test_create_subscription_allows_private_url_when_opted_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("KARIOS_WEBHOOK_ALLOW_PRIVATE", "1")
+    captured: dict = {}
+
+    def fake_upsert(**kw):
+        captured.update(kw)
+        return {"id": 1, **kw}
+
+    monkeypatch.setattr(wr.webhook_db, "upsert_subscription", fake_upsert)
+    out = wr.create_subscription(
+        wr.SubscriptionRequest(url="http://127.0.0.1:8001/hook", event_types=["job_failed"])
+    )
+    assert out["ok"] is True
+    assert captured["url"] == "http://127.0.0.1:8001/hook"
+
+
+def test_list_subscriptions_omits_hmac_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        wr.webhook_db,
+        "list_subscriptions",
+        lambda: [
+            {
+                "id": 1,
+                "url": "https://hook.example/a",
+                "secret": "super-secret-hmac",
+                "eventTypes": ["job_failed"],
+                "enabled": True,
+            }
+        ],
+    )
+    out = wr.list_subscriptions()
+    assert out["ok"] is True
+    assert "super-secret-hmac" not in json.dumps(out)
+    assert "secret" not in out["items"][0]
+    assert out["items"][0]["url"] == "https://hook.example/a"
+
+
+def test_delivery_rejects_private_url_even_if_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KARIOS_WEBHOOK_ALLOW_PRIVATE", raising=False)
+    delivery = {
+        "delivery_id": 21,
+        "event_id": 30,
+        "subscription_id": 2,
+        "event_type": "job_failed",
+        "payload": {},
+        "url": "http://127.0.0.1:4330/internal",
+        "secret": "sekrit",
+    }
+    failed: list[int] = []
+    monkeypatch.setattr(wd.webhook_db, "list_pending_deliveries", lambda limit=100: [delivery])
+    monkeypatch.setattr(wd.webhook_db, "mark_delivery_failed", lambda i, e: failed.append(i))
+    monkeypatch.setattr(wd, "_rate_limited", lambda d, now: set())
+    monkeypatch.setattr(
+        wd,
+        "_post",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not post private URL")),
+    )
+    out = wd.deliver_pending()
+    assert out["delivered"] == 0
+    assert out["failed"] == 1
+    assert failed == [21]
+
+
+def test_post_does_not_follow_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.server
+    import threading
+
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/target")
+                self.end_headers()
+            else:
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            del format, args
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("KARIOS_WEBHOOK_ALLOW_PRIVATE", "1")
+        port = server.server_address[1]
+        with pytest.raises(urllib.error.HTTPError):
+            wd._post(f"http://127.0.0.1:{port}/redirect", b"{}", "sig")
+        assert hits == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

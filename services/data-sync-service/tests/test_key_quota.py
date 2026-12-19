@@ -110,6 +110,20 @@ def test_keys_from_env_falls_back_to_empty(monkeypatch: pytest.MonkeyPatch) -> N
     assert keys_from_env() == []
 
 
+def test_settings_extracts_secret_from_label_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    from data_sync_service import config
+
+    monkeypatch.setenv(
+        "KARIOS_API_KEYS",
+        "frontend:sk-abc:600:0:0,external:sk-xyz:60:1000:10000,legacy-key",
+    )
+    config.get_settings.cache_clear()
+    try:
+        assert config.get_settings().karios_api_keys == ("sk-abc", "sk-xyz", "legacy-key")
+    finally:
+        config.get_settings.cache_clear()
+
+
 # ---------------------------------------------------------------------------
 # _Window sliding-window correctness
 # ---------------------------------------------------------------------------

@@ -39,6 +39,7 @@ MAX_RECONCILE_ROWS = 40
 SESSION_CLOSED_AFTER = time(15, 30)  # Asia/Shanghai, after the 15:00 close
 
 _SYMBOL_RE = re.compile(r"\b(?:CN|HK|ETF):[A-Za-z0-9.]+\b", re.IGNORECASE)
+_TRADE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _BUY_HINTS = ("买入", "加仓", "买")
 _SELL_HINTS = ("卖出", "清仓", "减仓", "卖")
 
@@ -51,10 +52,38 @@ def _now_iso(now: datetime | None = None) -> str:
     return (now or _now()).isoformat()
 
 
-def _day(value: str | None) -> str:
+def validate_trade_date(
+    value: str | None,
+    *,
+    field: str = "tradeDate",
+    today: str | None = None,
+    default_today: bool = False,
+) -> str:
+    """Validate a strict YYYY-MM-DD date not later than Asia/Shanghai today."""
     from data_sync_service.service.trade_calendar_utils import shanghai_today_iso
 
-    return str(value or shanghai_today_iso())[:10]
+    today_iso = str(today or shanghai_today_iso())[:10]
+    raw = "" if value is None else str(value).strip()
+    if not raw and default_today:
+        raw = today_iso
+    if not _TRADE_DATE_RE.fullmatch(raw):
+        raise ValueError(f"{field} must be a valid YYYY-MM-DD date: {value!r}")
+    try:
+        parsed = date.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError(f"{field} must be a valid YYYY-MM-DD date: {value!r}") from exc
+    try:
+        today_date = date.fromisoformat(today_iso)
+    except ValueError:
+        today_iso = shanghai_today_iso()
+        today_date = date.fromisoformat(today_iso)
+    if parsed > today_date:
+        raise ValueError(f"{field} must not be in the future (today is {today_iso}): {raw}")
+    return raw
+
+
+def _day(value: str | None) -> str:
+    return validate_trade_date(value, default_today=True)
 
 
 def _outcome_dict(value: Any) -> dict[str, Any]:
@@ -249,10 +278,14 @@ def confirm_operator_book(
     from data_sync_service.service.choice_paper import (
         apply_choice_day,
         read_choice_log,
+        validate_daily_return,
         write_choice_log,
     )
 
-    day = _day(trade_date)
+    day = validate_trade_date(trade_date)
+    live_ret = validate_daily_return(live_ret, "liveRet")
+    follow_ret = validate_daily_return(follow_ret, "followRet")
+    harbor_ret = validate_daily_return(harbor_ret, "harborRet")
     status = str(decision or "").strip().lower()
     if status not in DECISION_STATUSES:
         raise ValueError(f"decision must be one of {list(DECISION_STATUSES)}")
