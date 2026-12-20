@@ -265,6 +265,29 @@ def held_mom(
     return mp[ds[i]] / mp[ds[i - LOOKBACK]] - 1.0
 
 
+def _last_close_on_or_before(
+    etf_close: dict[str, dict[str, float]],
+    days_by_ts: dict[str, list[str]],
+    ts: str | None,
+    as_of: str,
+) -> float | None:
+    """Last available close for ``ts`` on or before ``as_of`` (suspension carry).
+
+    The replay calendar is the union of all ETF sessions, so a held ETF can
+    have no bar on a calendar day (halt, or a split/listing gap). Its
+    valuation on such a day carries the last available close; returns ``None``
+    when the series has no bar on or before ``as_of`` yet.
+    """
+    if not ts:
+        return None
+    mp = etf_close.get(ts) or {}
+    ds = days_by_ts.get(ts) or []
+    j = bisect.bisect_right(ds, as_of) - 1
+    if j < 0:
+        return None
+    return mp.get(ds[j])
+
+
 def parking_replay(
     etf_close: dict[str, dict[str, float]],
     calendar: list[str],
@@ -335,7 +358,9 @@ def parking_replay(
         trail_exit = False
         # 1) trail the held leg at the prev close (exit -> REPO that day)
         if held_ts is not None:
-            c = (etf_close.get(held_ts) or {}).get(prev)
+            # If prev is a halt day for the held leg, evaluate on its last
+            # available close (carried valuation) instead of skipping the trail.
+            c = _last_close_on_or_before(etf_close, days_by_ts, held_ts, prev)
             if c:
                 peak = max(peak, c)
                 if peak > 0 and c < peak * (1.0 - trail_pct / 100.0):
@@ -359,11 +384,25 @@ def parking_replay(
             else:
                 sides += int(held_ts is not None) + int(want_ts is not None)
                 held_key, held_ts = want_key, want_ts
-                peak = ((etf_close.get(held_ts) or {}).get(prev) or 0.0) if held_ts else 0.0
-        # 3) day return of the (possibly new) held leg
+                # Initialise the trail peak from the new leg's last available
+                # close on/before prev (not 0.0 if prev is a halt day for it).
+                peak = (
+                    (_last_close_on_or_before(etf_close, days_by_ts, held_ts, prev) or 0.0)
+                    if held_ts
+                    else 0.0
+                )
+        # 3) day return of the (possibly new) held leg. If the held ETF has no
+        #    bar on ``day`` (suspension), its valuation carries the last close
+        #    (normally 0 move). On a resumption day ``prev`` may be a halt day,
+        #    so c0 is the last available close on/before prev: the whole move
+        #    since the last tradable close is booked once on the resumption day
+        #    (the halt day(s) carried 0), never dropped and never double-counted.
         if held_ts is not None:
-            c0 = (etf_close.get(held_ts) or {}).get(prev)
-            c1 = (etf_close.get(held_ts) or {}).get(day)
+            held_mp = etf_close.get(held_ts) or {}
+            c0 = _last_close_on_or_before(etf_close, days_by_ts, held_ts, prev)
+            c1 = held_mp.get(day)
+            if not c1:
+                c1 = _last_close_on_or_before(etf_close, days_by_ts, held_ts, day)
             parking_ret = c1 / c0 - 1.0 if c0 and c1 else 0.0
         out.append(
             {
