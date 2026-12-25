@@ -346,6 +346,11 @@ class TestBreadthEod:
 
         FakePro = type("FakePro", (), {"daily": staticmethod(daily)})
         monkeypatch.setattr(ms, "_tushare_pro", lambda: FakePro())
+        monkeypatch.setattr(
+            ms,
+            "_fetch_cn_market_breadth_from_db",
+            lambda d: {"total_count": 0, "raw": {"source": "test.stub"}},
+        )
         return calls
 
     def test_eod_paged(self, monkeypatch) -> None:
@@ -389,11 +394,15 @@ class TestBreadthIntraday:
         monkeypatch.setattr(ms, "fetch_stock_ts_codes", lambda: [])
         out = ms.fetch_cn_market_breadth_intraday(date(2026, 8, 7))
         assert out["total_count"] == 0
-        assert ms._INTRADAY_BREADTH_CACHE.get("2026-08-07") is out
+        assert ms._INTRADAY_BREADTH_CACHE.get("2026-08-07") is None
 
     def test_cached(self, monkeypatch) -> None:
-        ms._INTRADAY_BREADTH_CACHE["2026-08-07"] = {"cached": True}
-        assert ms.fetch_cn_market_breadth_intraday(date(2026, 8, 7))["cached"] is True
+        ms._INTRADAY_BREADTH_CACHE["2026-08-07"] = {
+            "date": "2026-08-07",
+            "total_count": 3000,
+            "raw": {"source": "cached"},
+        }
+        assert ms.fetch_cn_market_breadth_intraday(date(2026, 8, 7))["raw"]["source"] == "cached"
         ms._INTRADAY_BREADTH_CACHE.clear()
 
     def test_fetch_parts(self, monkeypatch) -> None:
@@ -621,6 +630,7 @@ class TestCompute:
             ),
         )
         monkeypatch.setattr(ms, "fetch_cn_market_breadth_intraday", lambda dt: {})
+        monkeypatch.setattr(ms, "_fetch_cn_market_breadth_from_db", lambda d: {"total_count": 0})
         monkeypatch.setattr(ms, "_prev_open_date", lambda exc, d: date(2026, 8, 6))
         monkeypatch.setattr(ms, "_close_limit_up_pool_codes", lambda d: ["600000.SH"])
         monkeypatch.setattr(ms, "_avg_pct_chg_from_db", lambda d, pool: (premium, 1 if pool else 0))

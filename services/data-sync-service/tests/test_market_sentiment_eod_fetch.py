@@ -3,8 +3,19 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
 from data_sync_service.service import market_sentiment as ms
+
+
+@pytest.fixture(autouse=True)
+def _no_db_breadth_fallback(monkeypatch) -> None:
+    """Keep EOD fetch unit tests DB-free (local DB fallback is covered separately)."""
+    monkeypatch.setattr(
+        ms,
+        "_fetch_cn_market_breadth_from_db",
+        lambda d: {"total_count": 0, "raw": {"source": "test.stub"}},
+    )
 
 
 class _FakePro:
@@ -148,12 +159,16 @@ def test_fetch_intraday_uses_cache(monkeypatch) -> None:
 
     def fake_realtime(part):
         calls["n"] += 1
-        return {"ok": True, "items": [{"pct_chg": 1.0, "volume": 1.0, "amount": 1.0}]}
+        return {
+            "ok": True,
+            "items": [{"pct_chg": 1.0, "volume": 1.0, "amount": 1.0} for _ in range(3000)],
+        }
 
     monkeypatch.setattr(ms, "fetch_realtime_quotes", fake_realtime)
     ms._INTRADAY_BREADTH_CACHE.clear()
     first = ms.fetch_cn_market_breadth_intraday(d)
     second = ms.fetch_cn_market_breadth_intraday(d)
-    assert first["up_count"] == 1
+    assert first["up_count"] == 3000
     assert second is first  # cache hit
     assert calls["n"] == 1
+    ms._INTRADAY_BREADTH_CACHE.clear()

@@ -719,11 +719,16 @@ def fetch_realtime_quotes(ts_codes: list[str]) -> dict[str, Any]:
     return {"ok": True, "items": items}
 
 
+# Bounded default concurrency for batched realtime quotes (avoid exhausting
+# macOS file descriptors / vendor rate limits during full-market sweeps).
+DEFAULT_QUOTE_BATCH_MAX_WORKERS = 2
+
+
 def fetch_realtime_quotes_batched(
     ts_codes: list[str],
     *,
     batch_size: int = 50,
-    max_workers: int = 6,
+    max_workers: int = DEFAULT_QUOTE_BATCH_MAX_WORKERS,
 ) -> list[dict[str, Any]]:
     """
     Fetch realtime quotes in parallel batches; returns merged items list.

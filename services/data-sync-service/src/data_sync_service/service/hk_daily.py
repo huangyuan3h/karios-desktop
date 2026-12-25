@@ -22,6 +22,7 @@ cached last_trade_date), so re-running daily is cheap and resilient.
 from __future__ import annotations
 
 import logging
+import random
 import sys
 import time
 from datetime import UTC, date, datetime, timedelta
@@ -31,6 +32,7 @@ import pandas as pd  # type: ignore[import-not-found, import-untyped]
 
 from data_sync_service.clients.tushare_pool import get_pool
 from data_sync_service.config import get_settings
+from data_sync_service.db import get_connection
 from data_sync_service.db.daily import get_last_trade_date, upsert_from_dataframe
 from data_sync_service.db.stock_basic import fetch_ts_codes_by_market
 from data_sync_service.db.sync_job_record import get_today_run, insert_record
@@ -60,6 +62,83 @@ DAILY_FIELDS = [
 _AK_DELAY_SECONDS = 0.2
 _PROGRESS_EVERY = 50
 _BACKFILL_YEARS = 5
+
+# Tushare hk_daily is rate-limited on many keys (e.g. "每分钟最多访问").
+# Retry rate-limit errors with exponential backoff + jitter; non-rate errors
+# still fail fast.
+_TUSHARE_RATE_LIMIT_MAX_RETRIES = 3  # total attempts = retries + 1
+_TUSHARE_BACKOFF_BASE_SECONDS = 15.0
+_TUSHARE_BACKOFF_MAX_SECONDS = 120.0
+_RATE_LIMIT_HINTS: tuple[str, ...] = (
+    "每分钟最多访问",
+    "rate limit",
+    "ratelimit",
+    "too many requests",
+    "429",
+    "频率超限",
+    "访问频次",
+    "每分钟",
+)
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(hint in msg for hint in _RATE_LIMIT_HINTS)
+
+
+def _tushare_backoff_delay(attempt: int) -> float:
+    base = min(
+        _TUSHARE_BACKOFF_MAX_SECONDS,
+        _TUSHARE_BACKOFF_BASE_SECONDS * (2 ** max(0, int(attempt))),
+    )
+    jittered = base * random.uniform(0.7, 1.3)
+    return max(0.1, min(_TUSHARE_BACKOFF_MAX_SECONDS * 1.3, jittered))
+
+
+def _latest_hk_trade_date() -> date:
+    """Latest expected HK weekday session (Mon-Fri) on/before today."""
+    today = datetime.strptime(_today_yyyymmdd(), "%Y%m%d").date()
+    d = today
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def _fetch_synced_hk_codes_for_date(trade_date: date) -> set[str]:
+    """Batch query ts_codes that already have bars on ``trade_date``.
+
+    Used for cheap resumable restarts after sleep/reconnect: a mid-run
+    interruption (e.g. at 02322.HK) no longer re-fetches every earlier ticker
+    or burns Tushare rate-limit budget. Fail-open: DB lookup error → empty set.
+    """
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT ts_code
+                    FROM daily
+                    WHERE ts_code LIKE %s AND trade_date = %s
+                    """,
+                    ("%.HK", trade_date.isoformat()),
+                )
+                rows = cur.fetchall()
+    except Exception:  # noqa: BLE001 — pre-skip is an optimization, never fatal
+        logger.warning(
+            "hk_daily_full_sync upfront synced-code lookup failed; continuing without skip",
+            exc_info=True,
+        )
+        return set()
+    out: set[str] = set()
+    for r in rows or []:
+        if isinstance(r, dict):
+            code = r.get("ts_code")
+        else:
+            code = r[0] if r else None
+        code_str = str(code or "").strip().upper()
+        if code_str:
+            out.add(code_str)
+    return out
 
 
 def _today_yyyymmdd() -> str:
@@ -167,20 +246,46 @@ def sync_hk_daily_full() -> dict[str, Any]:
         except ValueError:
             pass
 
+    target_trade_date = _latest_hk_trade_date()
+    existing_synced = _fetch_synced_hk_codes_for_date(target_trade_date)
+
     total_rows = 0
     skipped_count = 0
+    skipped_existing = 0
     failed_count = 0
     source_counts: dict[str, int] = {"tencent": 0, "akshare": 0, "yfinance": 0, "tushare": 0}
     remaining = len(ts_codes) - start_index
     logger.info(
-        "hk_daily_full_sync start: total=%s resuming_from=%s remaining=%s",
+        "hk_daily_full_sync start: total=%s resuming_from=%s remaining=%s "
+        "target_date=%s prefetched_synced=%s",
         len(ts_codes),
         start_index,
         remaining,
+        target_trade_date.isoformat(),
+        len(existing_synced),
     )
 
     for i in range(start_index, len(ts_codes)):
         ts_code = ts_codes[i]
+        # Resumable upfront skip: already-synced for the target date → no API
+        # call and no pacing sleep. Critical after a mid-run interruption.
+        if str(ts_code or "").strip().upper() in existing_synced:
+            skipped_count += 1
+            skipped_existing += 1
+            done = i + 1 - start_index
+            if done % _PROGRESS_EVERY == 0 or done == remaining:
+                logger.info(
+                    "hk_daily_full_sync progress: %s/%s updated=%s skipped=%s "
+                    "(prefetched=%s) failed=%s sources=%s",
+                    done,
+                    remaining,
+                    total_rows,
+                    skipped_count,
+                    skipped_existing,
+                    failed_count,
+                    source_counts,
+                )
+            continue
         try:
             result = _sync_one_with_fallback(ts_code)
             updated = int(result.get("updated") or 0) if result.get("ok") else 0
@@ -199,11 +304,13 @@ def sync_hk_daily_full() -> dict[str, Any]:
         done = i + 1 - start_index
         if done % _PROGRESS_EVERY == 0 or done == remaining:
             logger.info(
-                "hk_daily_full_sync progress: %s/%s updated=%s skipped=%s failed=%s sources=%s",
+                "hk_daily_full_sync progress: %s/%s updated=%s skipped=%s "
+                "(prefetched=%s) failed=%s sources=%s",
                 done,
                 remaining,
                 total_rows,
                 skipped_count,
+                skipped_existing,
                 failed_count,
                 source_counts,
             )
@@ -224,10 +331,12 @@ def sync_hk_daily_full() -> dict[str, Any]:
         error_message=error_message,
     )
     logger.info(
-        "hk_daily_full_sync done: total=%s updated=%s skipped=%s failed=%s sources=%s",
+        "hk_daily_full_sync done: total=%s updated=%s skipped=%s "
+        "(prefetched=%s) failed=%s sources=%s",
         remaining,
         total_rows,
         skipped_count,
+        skipped_existing,
         failed_count,
         source_counts,
     )
@@ -236,6 +345,7 @@ def sync_hk_daily_full() -> dict[str, Any]:
         "partial": partial,
         "updated": total_rows,
         "skipped_count": skipped_count,
+        "skipped_existing": skipped_existing,
         "failed_count": failed_count,
         "sources": source_counts,
     }
@@ -245,7 +355,8 @@ def _tushare_sync_one(ts_code: str) -> dict[str, Any]:
     """Single-ticker tushare fallback used by sync_hk_daily_full.
 
     First-time sync pulls 5 years of history; subsequent calls are
-    incremental from the cached last_trade_date.
+    incremental from the cached last_trade_date. Rate-limit errors retry with
+    exponential backoff + jitter; non-rate errors fail fast.
     """
     code = (ts_code or "").strip().upper()
     if not code:
@@ -265,18 +376,41 @@ def _tushare_sync_one(ts_code: str) -> dict[str, Any]:
 
     try:
         pro = get_pool().pro()
-        df: pd.DataFrame = pro.hk_daily(
-            ts_code=code,
-            start_date=start_date,
-            end_date=end_date,
-            fields=",".join(DAILY_FIELDS),
-        )
+        attempt = 0
+        while True:
+            try:
+                df: pd.DataFrame = pro.hk_daily(
+                    ts_code=code,
+                    start_date=start_date,
+                    end_date=end_date,
+                    fields=",".join(DAILY_FIELDS),
+                )
+                break
+            except Exception as exc:  # noqa: BLE001 — only rate limits retry
+                if not _is_rate_limit_error(exc) or attempt >= _TUSHARE_RATE_LIMIT_MAX_RETRIES:
+                    raise
+                delay = _tushare_backoff_delay(attempt)
+                logger.warning(
+                    "hk_daily tushare rate-limited for %s (attempt %d/%d): %s — retrying in %.1fs",
+                    code,
+                    attempt + 1,
+                    _TUSHARE_RATE_LIMIT_MAX_RETRIES + 1,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+                attempt += 1
         updated = 0
         if df is not None and not df.empty:
             updated = upsert_from_dataframe(df)
         return {"ok": True, "updated": updated, "ts_code": code, "source": "tushare"}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e), "ts_code": code}
+        return {
+            "ok": False,
+            "error": str(e),
+            "ts_code": code,
+            "rateLimited": _is_rate_limit_error(e),
+        }
 
 
 def get_hk_daily_sync_status() -> dict[str, Any]:

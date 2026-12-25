@@ -6,12 +6,20 @@ visible timestamps instead of relying on faith.
 
 from __future__ import annotations
 
+import statistics
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter
 
 router = APIRouter(prefix="/api/health", tags=["health"])
+
+# Coverage floors for daily sources: a sync cut short by sleep/disconnect can
+# still have a recent timestamp (written mid-run) while only a fraction of the
+# market landed. These thresholds make partial coverage visible as stale/partial.
+HK_DAILY_MIN_COVERAGE = 2000
+CN_DAILY_MIN_COVERAGE = 4000
+SENTIMENT_MIN_TOTAL_COUNT = 3000
 
 # (source, job_type, data_table, data_table_ts_column, threshold_minutes)
 _SOURCES: tuple[dict[str, Any], ...] = (
@@ -20,9 +28,24 @@ _SOURCES: tuple[dict[str, Any], ...] = (
         "weekendTolerant": True,
         "label": "行情",
         "jobType": "stock_close_sync",
-        "table": "stock_daily",
+        "table": "daily",
         "tableTsColumn": "trade_date",
+        "whereSql": "ts_code NOT LIKE '%.HK'",
         "thresholdMinutes": 24 * 60,
+        "coverage": "cn_daily",
+        "minCoverage": CN_DAILY_MIN_COVERAGE,
+    },
+    {
+        "source": "cn_daily",
+        "weekendTolerant": True,
+        "label": "日线",
+        "jobType": "stock_close_sync",
+        "table": "daily",
+        "tableTsColumn": "trade_date",
+        "whereSql": "ts_code NOT LIKE '%.HK'",
+        "thresholdMinutes": 24 * 60,
+        "coverage": "cn_daily",
+        "minCoverage": CN_DAILY_MIN_COVERAGE,
     },
     {
         "source": "daily_basic",
@@ -90,6 +113,18 @@ _SOURCES: tuple[dict[str, Any], ...] = (
         "tableTsColumn": "trade_date",
         "whereSql": "ts_code LIKE '%.HK'",
         "thresholdMinutes": 48 * 60,
+        "coverage": "hk_daily",
+        "minCoverage": HK_DAILY_MIN_COVERAGE,
+    },
+    {
+        "source": "sentiment",
+        "weekendTolerant": True,
+        "label": "市场情绪",
+        "jobType": "cn_industry_post_close_sync",
+        "table": "market_cn_sentiment_daily",
+        "tableTsColumn": "updated_at",
+        "thresholdMinutes": 48 * 60,
+        "coverage": "sentiment",
     },
     {
         "source": "hk_macro",
@@ -197,6 +232,231 @@ def _parse_dt(value: str | None) -> datetime | None:
         return None
 
 
+def _looks_like_date(value: Any) -> bool:
+    if value is None:
+        return False
+    if hasattr(value, "strftime"):
+        return True
+    if isinstance(value, (bytes, bytearray)):
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return False
+    text = str(value).strip()
+    if len(text) >= 8 and text[:4].isdigit() and text[4:5] in ("-", ""):
+        return True
+    return False
+
+
+def _to_int(value: Any, default: int = 0) -> int:
+    try:
+        if value is None:
+            return default
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _fetch_rows_for_coverage(sql: str, params: tuple[Any, ...]) -> list[Any]:
+    from data_sync_service.db import get_connection
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            rows = None
+            try:
+                rows = cur.fetchall()
+            except Exception:  # noqa: BLE001
+                rows = None
+            if not rows:
+                try:
+                    one = cur.fetchone()
+                    if one:
+                        rows = [one]
+                except Exception:  # noqa: BLE001
+                    pass
+    return list(rows or [])
+
+
+def _normalize_daily_count_row(row: Any) -> tuple[Any, int]:
+    if isinstance(row, dict):
+        date_val = (
+            row.get("trade_date")
+            or row.get("date")
+            or row.get("max_trade_date")
+            or row.get("latest_date")
+        )
+        count_val = (
+            row.get("count")
+            if row.get("count") is not None
+            else row.get("cnt")
+            if row.get("cnt") is not None
+            else row.get("symbols")
+            if row.get("symbols") is not None
+            else row.get("n")
+        )
+        return date_val, _to_int(count_val)
+    if hasattr(row, "__iter__") and not isinstance(row, (str, bytes, bytearray)):
+        vals = list(row)
+    else:
+        vals = [row]
+    if not vals:
+        return None, 0
+    if len(vals) == 1:
+        return None, _to_int(vals[0])
+    date_val: Any = None
+    count_val: Any = None
+    for value in vals[:2]:
+        if date_val is None and _looks_like_date(value):
+            date_val = value
+        elif count_val is None:
+            count_val = value
+    if count_val is None:
+        count_val = next((v for v in vals if not _looks_like_date(v)), 0)
+    return date_val, _to_int(count_val)
+
+
+def _daily_coverage(kind: str, *, min_coverage: int) -> dict[str, Any] | None:
+    if kind == "hk_daily":
+        sql = (
+            "SELECT trade_date, COUNT(DISTINCT ts_code) FROM daily "
+            "WHERE ts_code LIKE %s "
+            "GROUP BY trade_date ORDER BY trade_date DESC LIMIT 5"
+        )
+        params: tuple[Any, ...] = ("%.HK",)
+        floor = max(1500, int(min_coverage or HK_DAILY_MIN_COVERAGE))
+    else:
+        sql = (
+            "SELECT trade_date, COUNT(DISTINCT ts_code) FROM daily "
+            "WHERE ts_code NOT LIKE %s "
+            "GROUP BY trade_date ORDER BY trade_date DESC LIMIT 5"
+        )
+        params = ("%.HK",)
+        floor = max(1500, int(min_coverage or CN_DAILY_MIN_COVERAGE))
+    try:
+        rows = _fetch_rows_for_coverage(sql, params)
+    except Exception:  # noqa: BLE001 — DB unavailable/mocked out → unknown, not stale
+        return None
+    if not rows:
+        return None
+    counts: list[int] = []
+    latest_date: Any = None
+    latest_count = 0
+    for idx, row in enumerate(rows):
+        date_val, count = _normalize_daily_count_row(row)
+        counts.append(count)
+        if idx == 0:
+            latest_date = date_val
+            latest_count = count
+    if not counts:
+        return None
+    median_count = float(statistics.median(counts))
+    expected = max(floor, int(median_count * 0.8))
+    partial = latest_count < expected
+    latest_iso = (
+        latest_date.isoformat() if hasattr(latest_date, "isoformat") else str(latest_date or "")
+    )
+    out: dict[str, Any] = {
+        "coverageCount": latest_count,
+        "expectedCoverage": expected,
+        "partial": partial,
+        "latestCoverageDate": latest_iso or None,
+        "coverageSource": "daily",
+    }
+    if partial:
+        out["degradedReason"] = (
+            f"覆盖不足: 最新交易日 {latest_iso or '?'} 仅 {latest_count}/{expected} 只"
+        )
+    return out
+
+
+def _sentiment_coverage() -> dict[str, Any] | None:
+    sql = (
+        "SELECT date, up_count, down_count, flat_count, total_count "
+        "FROM market_cn_sentiment_daily ORDER BY date DESC LIMIT 1"
+    )
+    try:
+        rows = _fetch_rows_for_coverage(sql, ())
+    except Exception:  # noqa: BLE001
+        return None
+    if not rows:
+        return None
+    row = rows[0]
+    latest_date: Any = None
+    total = 0
+    up = down = flat = 0
+    if isinstance(row, dict):
+        latest_date = row.get("date")
+        total = _to_int(row.get("total_count") or row.get("totalCount"))
+        up = _to_int(row.get("up_count") or row.get("upCount"))
+        down = _to_int(row.get("down_count") or row.get("downCount"))
+        flat = _to_int(row.get("flat_count") or row.get("flatCount"))
+    elif hasattr(row, "__iter__") and not isinstance(row, (str, bytes, bytearray)):
+        vals = list(row)
+        if len(vals) >= 5:
+            latest_date, up, down, flat, total = (
+                vals[0],
+                _to_int(vals[1]),
+                _to_int(vals[2]),
+                _to_int(vals[3]),
+                _to_int(vals[4]),
+            )
+        elif len(vals) == 4:
+            up, down, flat, total = (
+                _to_int(vals[0]),
+                _to_int(vals[1]),
+                _to_int(vals[2]),
+                _to_int(vals[3]),
+            )
+        elif len(vals) == 1:
+            total = _to_int(vals[0])
+        else:
+            total = sum(_to_int(v) for v in vals)
+    else:
+        total = _to_int(row)
+    side_sum = up + down + flat
+    if total <= 0 and side_sum > 0:
+        total = side_sum
+    partial = total < SENTIMENT_MIN_TOTAL_COUNT or side_sum <= 0
+    latest_iso = (
+        latest_date.isoformat() if hasattr(latest_date, "isoformat") else str(latest_date or "")
+    )
+    out: dict[str, Any] = {
+        "coverageCount": total,
+        "expectedCoverage": SENTIMENT_MIN_TOTAL_COUNT,
+        "partial": partial,
+        "latestCoverageDate": latest_iso or None,
+        "coverageSource": "market_cn_sentiment_daily",
+    }
+    if partial:
+        out["degradedReason"] = (
+            f"市场情绪覆盖不足: total_count={total}/{SENTIMENT_MIN_TOTAL_COUNT}"
+            + (f" (up/down/flat={up}/{down}/{flat})" if side_sum == 0 else "")
+        )
+    return out
+
+
+def _coverage_for_source(spec: dict[str, Any]) -> dict[str, Any] | None:
+    kind = spec.get("coverage")
+    if not kind:
+        return None
+    try:
+        if kind == "hk_daily":
+            return _daily_coverage(
+                "hk_daily",
+                min_coverage=int(spec.get("minCoverage") or HK_DAILY_MIN_COVERAGE),
+            )
+        if kind == "cn_daily":
+            return _daily_coverage(
+                "cn_daily",
+                min_coverage=int(spec.get("minCoverage") or CN_DAILY_MIN_COVERAGE),
+            )
+        if kind == "sentiment":
+            return _sentiment_coverage()
+    except Exception:  # noqa: BLE001 — never fail the health endpoint on coverage
+        return None
+    return None
+
+
 def datasource_freshness() -> list[dict[str, Any]]:
     now = datetime.now(UTC)
     # Non-trading days have no new data until the next close; relax the
@@ -228,17 +488,34 @@ def datasource_freshness() -> list[dict[str, Any]]:
         age_minutes = int((now - last).total_seconds() / 60) if last else None
         weekend_bonus = weekend_extra_hours * 60 if spec.get("weekendTolerant") else 0
         threshold = spec["thresholdMinutes"] + weekend_bonus
-        sources.append(
-            {
-                "source": spec["source"],
-                "label": spec["label"],
-                "group": spec.get("group"),
-                "lastSyncedAt": candidate,
-                "ageMinutes": age_minutes,
-                "thresholdMinutes": threshold,
-                "stale": age_minutes is None or age_minutes > threshold,
-            }
+        stale = age_minutes is None or age_minutes > threshold
+        entry: dict[str, Any] = {
+            "source": spec["source"],
+            "label": spec["label"],
+            "group": spec.get("group"),
+            "lastSyncedAt": candidate,
+            "ageMinutes": age_minutes,
+            "thresholdMinutes": threshold,
+            "stale": stale,
+        }
+        coverage = _coverage_for_source(spec)
+        if coverage is not None:
+            for key, value in coverage.items():
+                if value is not None:
+                    entry[key] = value
+            partial = bool(coverage.get("partial"))
+            entry["partial"] = partial
+            if partial:
+                entry["stale"] = True
+                entry["degraded"] = True
+                if not entry.get("degradedReason"):
+                    entry["degradedReason"] = "partial coverage"
+            else:
+                entry["degraded"] = False
+        entry["status"] = (
+            "partial" if entry.get("partial") else ("stale" if entry["stale"] else "ok")
         )
+        sources.append(entry)
     return sources
 
 
