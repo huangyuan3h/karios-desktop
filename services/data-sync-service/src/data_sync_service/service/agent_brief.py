@@ -858,21 +858,57 @@ def _freshness_block() -> dict[str, Any]:
 
     sources = datasource_freshness()
     # 研报 / Alpha Radar stay here as RECENCY FLAGS ONLY — never their bodies.
-    compact = [
-        _trim(
-            _pick(
-                s,
-                ("source", "label", "lastSyncedAt", "ageMinutes", "thresholdMinutes", "stale"),
-            )
+    compact: list[dict[str, Any]] = []
+    degraded_sources: list[str] = []
+    warnings: list[dict[str, Any]] = []
+    for s in sources:
+        cov_count = s.get("coverageCount")
+        exp_count = s.get("expectedCoverage")
+        coverage_short = (
+            cov_count is not None
+            and exp_count is not None
+            and int(exp_count or 0) > 0
+            and int(cov_count or 0) < int(exp_count or 0)
         )
-        for s in sources
-    ]
+        partial = bool(s.get("partial")) or coverage_short
+        effective_stale = bool(s.get("stale")) or partial
+        picked = _pick(
+            s,
+            ("source", "label", "lastSyncedAt", "ageMinutes", "thresholdMinutes", "stale"),
+        )
+        picked["stale"] = effective_stale
+        if partial:
+            picked["partial"] = True
+        if cov_count is not None:
+            picked["coverageCount"] = cov_count
+        if exp_count is not None:
+            picked["expectedCoverage"] = exp_count
+        if s.get("degradedReason"):
+            picked["degradedReason"] = s.get("degradedReason")
+        compact.append(_trim(picked))
+        if partial:
+            src = str(s.get("source") or "")
+            degraded_sources.append(src)
+            warnings.append(
+                {
+                    "source": src,
+                    "label": s.get("label"),
+                    "coverageCount": cov_count,
+                    "expectedCoverage": exp_count,
+                    "reason": s.get("degradedReason")
+                    or f"partial coverage {cov_count}/{exp_count}",
+                }
+            )
     stale = [s["source"] for s in compact if s.get("stale")]
     return {
         "available": True,
         "generatedAt": _now_utc_iso(),
         "staleCount": len(stale),
         "staleSources": stale,
+        "degraded": bool(degraded_sources),
+        "degradedCount": len(degraded_sources),
+        "degradedSources": degraded_sources,
+        "warnings": warnings,
         "sources": compact,
     }
 
@@ -2547,17 +2583,40 @@ def _render_freshness(brief: dict[str, Any]) -> list[str]:
     lines = ["## 9. 数据新鲜度 freshness", ""]
     if not fresh.get("available"):
         return lines + [f"- 不可用: {fresh.get('error') or '—'}", ""]
-    rows = [
-        [
-            s.get("label") or s.get("source"),
-            s.get("lastSyncedAt"),
-            s.get("ageMinutes"),
-            "⚠️" if s.get("stale") else "ok",
-        ]
-        for s in fresh.get("sources") or []
-    ]
+    rows = []
+    for s in fresh.get("sources") or []:
+        partial = bool(s.get("partial")) or (
+            s.get("coverageCount") is not None
+            and s.get("expectedCoverage") is not None
+            and int(s.get("coverageCount") or 0) < int(s.get("expectedCoverage") or 0)
+        )
+        if partial:
+            status = "⚠️ partial"
+            if s.get("coverageCount") is not None and s.get("expectedCoverage") is not None:
+                status += f" ({s.get('coverageCount')}/{s.get('expectedCoverage')})"
+        else:
+            status = "⚠️" if s.get("stale") else "ok"
+        rows.append(
+            [
+                s.get("label") or s.get("source"),
+                s.get("lastSyncedAt"),
+                s.get("ageMinutes"),
+                status,
+            ]
+        )
     lines.append(_md_table(["源", "lastSyncedAt", "age(min)", "状态"], rows))
     lines.append("")
+    degraded = fresh.get("warnings") or []
+    if degraded:
+        for w in degraded:
+            name = w.get("label") or w.get("source")
+            reason = w.get("reason") or "partial coverage"
+            lines.append(f"- ⚠️ 覆盖不足 {name}: {reason}")
+    if fresh.get("degradedSources"):
+        lines.append(
+            "- ⚠️ 部分数据源覆盖不足（不能当作 ok）: "
+            + ", ".join(str(x) for x in fresh.get("degradedSources") or [])
+        )
     lines.append("- 注: 研报 / Alpha Radar 只作时效标（recency flag），其正文与榜单不进本简报")
     lines.append("")
     return lines

@@ -19,6 +19,10 @@ API notes:
 from __future__ import annotations
 
 import logging
+import random
+import socket
+import ssl
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -48,6 +52,99 @@ _DEFAULT_BACKFILL_YEARS = 5
 _KLINE_ENDPOINT = "https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get"
 _PAGE_SIZE = 1000
 _REQUEST_TIMEOUT_S = 15.0
+
+# Transient network errors are common right after laptop sleep/wake and
+# Wi-Fi reconnect (SSL reset, DNS not ready yet, 429/5xx gateway). Retry a few
+# times with exponential backoff + jitter before returning empty.
+_FETCH_MAX_ATTEMPTS = 4
+_FETCH_BACKOFF_BASE_S = 1.0
+_FETCH_BACKOFF_MAX_S = 8.0
+
+
+class _TransientHttpStatusError(RuntimeError):
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"http_{status_code}")
+        self.status_code = status_code
+
+
+def _status_code_from_exc(exc: BaseException, response: Any = None) -> int | None:
+    for candidate in (
+        getattr(exc, "status_code", None),
+        getattr(getattr(exc, "response", None), "status_code", None),
+        getattr(response, "status_code", None),
+    ):
+        try:
+            if candidate is not None:
+                return int(candidate)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _is_transient_fetch_error(exc: BaseException, response: Any = None) -> bool:
+    """True for SSL/DNS/connection/timeout/HTTP 429/5xx transient failures."""
+    code = _status_code_from_exc(exc, response)
+    if code == 429 or (code is not None and 500 <= code <= 599):
+        return True
+    if isinstance(exc, (ssl.SSLError, socket.gaierror, ConnectionError, TimeoutError)):
+        return True
+    try:
+        import requests  # type: ignore[import-not-found]
+
+        req_exc = getattr(requests, "exceptions", None)
+        if req_exc is not None:
+            for name in (
+                "SSLError",
+                "ConnectionError",
+                "Timeout",
+                "ConnectTimeout",
+                "ReadTimeout",
+                "ChunkedEncodingError",
+                "ProxyError",
+            ):
+                cls = getattr(req_exc, name, None)
+                if cls is not None and isinstance(exc, cls):
+                    return True
+    except Exception:  # noqa: BLE001 — requests fake/absent in some tests
+        pass
+    text = f"{type(exc).__name__}: {exc}".lower()
+    hints = (
+        "ssl",
+        "certificate",
+        "sslerror",
+        "nameresolution",
+        "name or service not known",
+        "nodename nor servname",
+        "getaddrinfo",
+        "temporary failure in name resolution",
+        "connectionerror",
+        "connection aborted",
+        "connection reset",
+        "remote disconnected",
+        "timed out",
+        "timeout",
+        "too many requests",
+        "rate limit",
+        "429",
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "service unavailable",
+        "bad gateway",
+        "gateway timeout",
+    )
+    return any(h in text for h in hints)
+
+
+def _fetch_backoff_delay(attempt: int) -> float:
+    base = min(
+        _FETCH_BACKOFF_MAX_S,
+        _FETCH_BACKOFF_BASE_S * (2 ** max(0, int(attempt))),
+    )
+    jittered = base * random.uniform(0.7, 1.3)
+    return max(0.05, min(_FETCH_BACKOFF_MAX_S * 1.3, jittered))
+
 
 # Row indices in the Tencent kline page format:
 # [0] date, [1] open, [2] close, [3] high, [4] low, [5] volume,
@@ -84,29 +181,64 @@ def _fetch_kline_page(
 ) -> list[list[Any]]:
     """Fetch one ascending page of HK daily bars [start, end] from Tencent.
 
-    Returns rows oldest-first; empty list on any error (callers fall back).
+    Transient SSL/DNS/connection/timeout/HTTP 429/5xx errors (typical right
+    after sleep/wake/reconnect) retry with exponential backoff + jitter.
+    Returns rows oldest-first; empty list on persistent error (callers fall
+    back). Response is always closed so connections never leak.
     """
     import requests  # type: ignore[import-not-found]
 
     param = f"{symbol},day,{start.isoformat()},{end.isoformat()},{count},qfq"
-    try:
-        resp = requests.get(
-            _KLINE_ENDPOINT,
-            params={"param": param},
-            timeout=_REQUEST_TIMEOUT_S,
-            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
-            proxies={"http": None, "https": None},
-        )
-        resp.raise_for_status()
-        payload = resp.json()
-    except Exception:
-        logger.warning("hk daily tencent quote fetch failed, returning empty", exc_info=True)
-        return []
-    data = payload.get("data") or {}
-    node = data.get(symbol) or {}
-    if isinstance(node, dict):
-        rows = node.get("qfqday") or node.get("day") or []
-        return [list(r) for r in rows if isinstance(r, (list, tuple)) and len(r) >= 9]
+    last_exc: Exception | None = None
+    for attempt in range(_FETCH_MAX_ATTEMPTS):
+        resp: Any = None
+        try:
+            resp = requests.get(
+                _KLINE_ENDPOINT,
+                params={"param": param},
+                timeout=_REQUEST_TIMEOUT_S,
+                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
+                proxies={"http": None, "https": None},
+            )
+            status = getattr(resp, "status_code", 200)
+            try:
+                status_int = int(status) if status is not None else 200
+            except (TypeError, ValueError):
+                status_int = 200
+            if status_int == 429 or status_int >= 500:
+                raise _TransientHttpStatusError(status_int)
+            raiser = getattr(resp, "raise_for_status", None)
+            if callable(raiser):
+                raiser()
+            payload = resp.json()
+            data = payload.get("data") or {}
+            node = data.get(symbol) or {}
+            if isinstance(node, dict):
+                rows = node.get("qfqday") or node.get("day") or []
+                return [list(r) for r in rows if isinstance(r, (list, tuple)) and len(r) >= 9]
+            return []
+        except Exception as exc:  # noqa: BLE001 — classify transient vs fatal
+            last_exc = exc
+            transient = _is_transient_fetch_error(exc, resp)
+            if not transient or attempt >= _FETCH_MAX_ATTEMPTS - 1:
+                logger.warning("hk daily tencent quote fetch failed, returning empty: %s", last_exc)
+                return []
+            delay = _fetch_backoff_delay(attempt)
+            logger.warning(
+                "hk daily tencent quote fetch transient error (attempt %d/%d): %s — retrying in %.2fs",
+                attempt + 1,
+                _FETCH_MAX_ATTEMPTS,
+                exc,
+                delay,
+            )
+            time.sleep(delay)
+        finally:
+            close = getattr(resp, "close", None) if resp is not None else None
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    pass
     return []
 
 

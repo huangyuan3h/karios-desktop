@@ -97,6 +97,7 @@ def test_compute_sentiment_uses_intraday_when_eod_empty(monkeypatch) -> None:
     monkeypatch.setattr(ms, "_avg_pct_chg_from_db", lambda d0, pool: (0.0, 0))
     monkeypatch.setattr(ms, "_avg_pct_chg_from_realtime", lambda pool: (1.5, 1))
     monkeypatch.setattr(ms, "_failed_limitup_rate_from_db", lambda d0: (0.0, 0, 0))
+    monkeypatch.setattr(ms, "_fetch_cn_market_breadth_from_db", lambda d: {"total_count": 0})
 
     out = ms.compute_cn_sentiment_for_date(today_cn.isoformat())
     assert out["up"] == 10

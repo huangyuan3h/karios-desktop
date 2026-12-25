@@ -11,6 +11,10 @@ from data_sync_service.scheduler._job_guard import (
     record_success,
     run_guarded,
 )
+from data_sync_service.scheduler.post_close_catchup import (
+    DOWNSTREAM_CATCHUP_LOCK as DOWNSTREAM_CATCHUP_LOCK,
+)
+from data_sync_service.scheduler.post_close_catchup import run_post_close_catchup
 from data_sync_service.service.close_sync import sync_close
 from data_sync_service.service.post_close_sync import run_post_close_sync
 
@@ -20,6 +24,17 @@ JOB_ID = "close_sync"
 # Daily 17:10 Asia/Shanghai (after market close)
 CRON_EXPRESSION = "10 17 * * *"
 TIMEZONE = "Asia/Shanghai"
+
+
+def get_today_run(job_type: str):
+    """Dynamic lookup so tests can patch this symbol or the db module."""
+    from data_sync_service.db import sync_job_record
+
+    return sync_job_record.get_today_run(job_type)
+
+
+def _job_succeeded_today(job_type: str) -> bool:
+    return bool((get_today_run(job_type) or {}).get("success"))
 
 
 def build_trigger() -> CronTrigger:
@@ -53,6 +68,11 @@ def run() -> None:
                 post.get("macroDaily"),
             )
             record_success(JOB_ID)
+            if not result.get("skipped") and not result.get("partial"):
+                try:
+                    run_post_close_catchup(trigger="close_sync", is_done=_job_succeeded_today)
+                except Exception:  # noqa: BLE001 — catchup must never fail close_sync
+                    logger.warning("post-close downstream catchup failed", exc_info=True)
             # 2026-11-10 speed pass + Step 3 (2026-11-11): the evening agent read
             # follows the close data. Drop the pre-close brief cache, refresh the
             # trailing-year timeline caches (memory + file) with force=True, then

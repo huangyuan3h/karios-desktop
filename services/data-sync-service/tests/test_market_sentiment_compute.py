@@ -11,6 +11,7 @@ def _base_mocks(monkeypatch, **overrides) -> None:
     def mk(name, fn):
         monkeypatch.setattr(ms, name, fn)
 
+    mk("_fetch_cn_market_breadth_from_db", lambda dt: {"total_count": 0, "raw": {}})
     monkeypatch.setattr(
         ms,
         "fetch_cn_market_breadth_eod",

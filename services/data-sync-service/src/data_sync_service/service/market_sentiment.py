@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import random
 import sys
 import time
@@ -31,6 +32,15 @@ from data_sync_service.service.trade_calendar_utils import (
 logger = logging.getLogger(__name__)
 
 BREADTH_DECLINE_RED_THRESHOLD = 3000
+# A complete CN A-share breadth snapshot has ~4.5k-5.4k names (stocks +
+# ETFs). Anything below this floor is a partial snapshot (intraday sample,
+# aborted sync, cached zero row) and must never be treated as final.
+MIN_VALID_BREADTH_COUNT = 3000
+# Bound concurrent quote HTTP requests: 6 workers could trip macOS's low FD
+# limit / vendor rate limits during the full-market sweep. 1..4, default 2.
+INTRADAY_BREADTH_MAX_WORKERS = max(
+    1, min(4, int(os.getenv("MARKET_SENTIMENT_INTRADAY_WORKERS", "2") or "2"))
+)
 CN_INDEX_TRAFFIC_LIGHT_NAMES = frozenset({"上证指数", "创业板指", "中证500"})
 INTRADAY_BREADTH_CACHE_TTL_SECONDS = 600
 _INTRADAY_BREADTH_CACHE = cast(
@@ -364,7 +374,120 @@ def _parse_money_to_cny(value: Any) -> float:
         return 0.0
 
 
-def fetch_cn_market_breadth_eod(as_of: date) -> dict[str, Any]:
+def _breadth_snapshot_total(snapshot: dict[str, Any] | None) -> int:
+    if not isinstance(snapshot, dict):
+        return 0
+    try:
+        return max(0, int(snapshot.get("total_count") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _breadth_snapshot_is_partial(snapshot: dict[str, Any] | None) -> bool:
+    return snapshot is None or _breadth_snapshot_total(snapshot) < MIN_VALID_BREADTH_COUNT
+
+
+def _fetch_cn_market_breadth_from_db(as_of: date) -> dict[str, Any]:
+    """Compute CN A-share breadth from the local ``daily`` table.
+
+    Used as a deterministic fallback when Tushare/intraday quote breadth is
+    unavailable or partial (e.g. missing API key, network/FD error, aborted
+    sync). Tushare ``daily.amount`` is in thousand CNY, so multiply by 1000.
+    """
+    ensure_daily()
+    d = as_of.strftime("%Y-%m-%d")
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT ts_code, pct_chg, vol, amount
+                FROM daily
+                WHERE trade_date = %s
+                  AND ts_code NOT LIKE %s
+                  AND (ts_code LIKE %s OR ts_code LIKE %s OR ts_code LIKE %s)
+                """,
+                (d, "%.HK", "%.SH", "%.SZ", "%.BJ"),
+            )
+            rows = cur.fetchall()
+
+    up = 0
+    down = 0
+    flat = 0
+    total_turnover_cny = 0.0
+    total_volume = 0.0
+    rows_n = 0
+    for r in rows or []:
+        if r is None:
+            continue
+        if isinstance(r, dict):
+            ts_code = str(r.get("ts_code") or "")
+            pct_raw = r.get("pct_chg")
+            vol_raw = r.get("vol")
+            amt_raw = r.get("amount")
+        else:
+            if len(r) >= 4:
+                ts_code, pct_raw, vol_raw, amt_raw = r[0], r[1], r[2], r[3]
+            elif len(r) == 3:
+                ts_code, pct_raw, vol_raw, amt_raw = "", r[0], r[1], r[2]
+            else:
+                continue
+        code = str(ts_code or "").strip().upper()
+        if code and code.endswith(".HK"):
+            continue
+        rows_n += 1
+        try:
+            pct = float(pct_raw)
+        except (TypeError, ValueError):
+            pct = 0.0
+        if not math.isfinite(pct):
+            pct = 0.0
+        if pct > 0:
+            up += 1
+        elif pct < 0:
+            down += 1
+        else:
+            flat += 1
+        vol = _try_float(vol_raw)
+        if vol is not None:
+            total_volume += vol
+        amt = _try_float(amt_raw)
+        if amt is not None:
+            total_turnover_cny += amt * 1000.0
+
+    total = up + down + flat
+    ratio = float(up) / float(down) if down > 0 else float(up)
+    return {
+        "date": d,
+        "up_count": up,
+        "down_count": down,
+        "flat_count": flat,
+        "total_count": total,
+        "up_down_ratio": ratio,
+        "total_turnover_cny": total_turnover_cny,
+        "total_volume": total_volume,
+        "raw": {"source": "db.daily", "trade_date": d, "rows": rows_n},
+    }
+
+
+# Public alias for callers/tests that prefer a non-underscored helper.
+fetch_cn_market_breadth_from_db = _fetch_cn_market_breadth_from_db
+
+
+def _db_breadth_if_better(as_of: date, current: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return local DB breadth only when it has better coverage than ``current``."""
+    try:
+        db_breadth = _fetch_cn_market_breadth_from_db(as_of)
+    except Exception as exc:  # noqa: BLE001 — fallback is best-effort
+        logger.warning("cn sentiment DB breadth fallback failed for %s: %s", as_of, exc)
+        return None
+    db_total = _breadth_snapshot_total(db_breadth)
+    cur_total = _breadth_snapshot_total(current)
+    if db_total > cur_total:
+        return db_breadth
+    return None
+
+
+def _fetch_cn_market_breadth_eod_tushare(as_of: date) -> dict[str, Any]:
     d = as_of.strftime("%Y-%m-%d")
     # Use tushare to avoid native crashes from AkShare's JS decoder (mini_racer).
     # This is EOD breadth, so tushare daily is sufficient and more stable.
@@ -434,22 +557,84 @@ def fetch_cn_market_breadth_eod(as_of: date) -> dict[str, Any]:
     }
 
 
+def fetch_cn_market_breadth_eod(as_of: date) -> dict[str, Any]:
+    """EOD CN breadth via Tushare, falling back to local ``daily`` if partial/error."""
+    try:
+        ext = _fetch_cn_market_breadth_eod_tushare(as_of)
+    except Exception as exc:
+        db_breadth = _db_breadth_if_better(as_of, None)
+        if db_breadth is not None:
+            raw = db_breadth.setdefault("raw", {})
+            if isinstance(raw, dict):
+                raw["fallbackFrom"] = {"source": "tushare.daily", "error": str(exc)}
+            return db_breadth
+        raise
+
+    if _breadth_snapshot_is_partial(ext):
+        db_breadth = _db_breadth_if_better(as_of, ext)
+        if db_breadth is not None:
+            raw = db_breadth.setdefault("raw", {})
+            if isinstance(raw, dict):
+                raw["fallbackFrom"] = {
+                    "source": (ext.get("raw") or {}).get("source") or "tushare.daily",
+                    "total_count": _breadth_snapshot_total(ext),
+                }
+            return db_breadth
+    return ext
+
+
+def _intraday_max_workers() -> int:
+    raw = os.getenv("MARKET_SENTIMENT_INTRADAY_WORKERS")
+    value: int | None = None
+    if raw is not None:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = None
+    if value is None:
+        try:
+            value = int(INTRADAY_BREADTH_MAX_WORKERS)
+        except (TypeError, ValueError):
+            value = 2
+    return max(1, min(int(value), 4))
+
+
+def _intraday_snapshot_cacheable(snapshot: dict[str, Any], errors: list[str]) -> bool:
+    if errors:
+        return False
+    raw = snapshot.get("raw") if isinstance(snapshot.get("raw"), dict) else {}
+    if raw.get("errors"):
+        return False
+    return _breadth_snapshot_total(snapshot) >= MIN_VALID_BREADTH_COUNT
+
+
 def fetch_cn_market_breadth_intraday(as_of: date) -> dict[str, Any]:
     """
-    Best-effort intraday breadth using realtime quotes (Tushare).
+    Best-effort intraday breadth using realtime quotes (Tushare), bounded to a
+    small worker pool. Partial / errored snapshots are never cached.
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     d = as_of.strftime("%Y-%m-%d")
     cached = _INTRADAY_BREADTH_CACHE.get(d)
     if cached is not None:
-        return cached
+        cached_errors = list(
+            ((cached.get("raw") or {}).get("errors") or [])
+            if isinstance(cached.get("raw"), dict)
+            else []
+        )
+        if _intraday_snapshot_cacheable(cached, cached_errors):
+            return cached
+        try:
+            _INTRADAY_BREADTH_CACHE.pop(d, None)
+        except Exception:  # noqa: BLE001
+            pass
 
     ensure_stock_basic()
     ts_codes = fetch_stock_ts_codes()
     requested = len(ts_codes)
     if not ts_codes:
-        empty = {
+        return {
             "date": d,
             "up_count": 0,
             "down_count": 0,
@@ -460,8 +645,6 @@ def fetch_cn_market_breadth_intraday(as_of: date) -> dict[str, Any]:
             "total_volume": 0.0,
             "raw": {"source": "tushare.realtime_quote", "requested": 0, "matched": 0},
         }
-        _INTRADAY_BREADTH_CACHE[d] = empty
-        return empty
 
     parts = [ts_codes[i : i + 50] for i in range(0, len(ts_codes), 50)]
 
@@ -511,7 +694,8 @@ def fetch_cn_market_breadth_intraday(as_of: date) -> dict[str, Any]:
     matched = 0
     batches = len(parts)
     errors: list[str] = []
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    workers = _intraday_max_workers()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(_fetch_part, part) for part in parts]
         for future in as_completed(futures):
             pu, pd, pf, pm, pt, pv, pe = future.result()
@@ -525,7 +709,7 @@ def fetch_cn_market_breadth_intraday(as_of: date) -> dict[str, Any]:
 
     total = up + down + flat
     ratio = float(up) / float(down) if down > 0 else float(up)
-    raw = {
+    raw: dict[str, Any] = {
         "source": "tushare.realtime_quote",
         "requested": requested,
         "matched": matched,
@@ -544,7 +728,8 @@ def fetch_cn_market_breadth_intraday(as_of: date) -> dict[str, Any]:
         "total_volume": total_volume,
         "raw": raw,
     }
-    _INTRADAY_BREADTH_CACHE[d] = result
+    if _intraday_snapshot_cacheable(result, errors):
+        _INTRADAY_BREADTH_CACHE[d] = result
     return result
 
 
@@ -1068,28 +1253,49 @@ def compute_cn_sentiment_for_date(d: str) -> dict[str, Any]:
     market_volume = 0.0
 
     breadth: dict[str, Any] | None = None
+    breadth_error: str | None = None
     try:
         breadth = fetch_cn_market_breadth_eod(dt)
     except Exception as e:
-        errors.append(f"breadth_failed: {e}")
-        raw["breadthError"] = str(e)
+        breadth_error = str(e)
 
     today_cn = datetime.now(tz=ZoneInfo("Asia/Shanghai")).date()
+    intraday_error: str | None = None
     should_try_intraday = dt == today_cn and (
-        not breadth
-        or int(breadth.get("total_count") or 0) == 0
-        or _finite_float(breadth.get("total_turnover_cny"), 0.0) == 0.0
+        _breadth_snapshot_is_partial(breadth)
+        or _finite_float((breadth or {}).get("total_turnover_cny"), 0.0) == 0.0
     )
     if should_try_intraday:
         try:
             breadth_rt = fetch_cn_market_breadth_intraday(dt)
+            cur_total = _breadth_snapshot_total(breadth)
+            rt_total = _breadth_snapshot_total(breadth_rt)
+            rt_turnover = _finite_float(breadth_rt.get("total_turnover_cny"), 0.0)
+            cur_turnover = _finite_float((breadth or {}).get("total_turnover_cny"), 0.0)
             if (
-                int(breadth_rt.get("total_count") or 0) > 0
-                or _finite_float(breadth_rt.get("total_turnover_cny"), 0.0) > 0.0
+                rt_total > cur_total
+                or (cur_total == 0 and rt_total > 0)
+                or (cur_total == 0 and cur_turnover == 0.0 and rt_turnover > 0.0)
             ):
                 breadth = breadth_rt
+                breadth_error = None
         except Exception as e:
-            errors.append(f"breadth_intraday_failed: {e}")
+            intraday_error = str(e)
+
+    # Local DB daily breadth is the deterministic fallback when the external
+    # breadth (or intraday sample) is missing / partial and DB has better coverage.
+    if _breadth_snapshot_is_partial(breadth):
+        db_breadth = _db_breadth_if_better(dt, breadth)
+        if db_breadth is not None:
+            breadth = db_breadth
+            breadth_error = None
+            intraday_error = None
+
+    if breadth_error:
+        errors.append(f"breadth_failed: {breadth_error}")
+        raw["breadthError"] = breadth_error
+    if intraday_error and _breadth_snapshot_is_partial(breadth):
+        errors.append(f"breadth_intraday_failed: {intraday_error}")
 
     if breadth:
         raw["breadth"] = breadth
@@ -1294,6 +1500,52 @@ def _sentiment_item_from_compute(
     }
 
 
+def _sentiment_row_total_count(item: dict[str, Any] | None) -> int | None:
+    """Best-effort total count from a DB/API sentiment row.
+
+    Returns None for legacy/mocked rows with no coverage metadata (treated as
+    complete for backward compatibility); explicit 0/short counts are partial.
+    """
+    if not isinstance(item, dict):
+        return None
+    for key in ("totalCount", "total_count"):
+        if key in item and item.get(key) is not None:
+            try:
+                return max(0, int(item.get(key)))
+            except (TypeError, ValueError):
+                return 0
+    for group in (
+        ("upCount", "downCount", "flatCount"),
+        ("up_count", "down_count", "flat_count"),
+    ):
+        if all(k in item and item.get(k) is not None for k in group):
+            try:
+                return max(0, sum(int(item.get(k) or 0) for k in group))
+            except (TypeError, ValueError):
+                return 0
+        present = [k for k in group if k in item and item.get(k) is not None]
+        if present:
+            try:
+                vals = [int(item.get(k) or 0) for k in present]
+            except (TypeError, ValueError):
+                return 0
+            # Explicit all-zero 0/0/0 (even with only some keys) is broken.
+            if vals and all(v == 0 for v in vals):
+                return 0
+            return None
+    return None
+
+
+def _sentiment_row_is_partial(item: dict[str, Any] | None) -> bool:
+    total = _sentiment_row_total_count(item)
+    return total is not None and total < MIN_VALID_BREADTH_COUNT
+
+
+def _sentiment_row_is_healthy(item: dict[str, Any] | None) -> bool:
+    total = _sentiment_row_total_count(item)
+    return total is not None and total >= MIN_VALID_BREADTH_COUNT
+
+
 def _resolve_sentiment_sync_dates(
     *, request_date: date, force: bool
 ) -> tuple[list[date], dict[str, Any] | None]:
@@ -1316,6 +1568,10 @@ def _resolve_sentiment_sync_dates(
         if is_trading:
             cached = list_days(as_of_date=request_date.isoformat(), days=1)
             if cached and str(cached[-1].get("date") or "") == request_date.isoformat():
+                if _sentiment_row_is_partial(cached[-1]):
+                    # A partial/intraday row is never final: re-sync even
+                    # without force so post-close refreshes it.
+                    return [request_date], None
                 return [], {
                     "ok": True,
                     "skipped": True,
@@ -1327,6 +1583,12 @@ def _resolve_sentiment_sync_dates(
                 }
             return [target_end], None
         cached = list_days(as_of_date=target_iso, days=5)
+        target_row = next(
+            (r for r in reversed(cached) if str(r.get("date") or "")[:10] == target_iso),
+            None,
+        )
+        if target_row is not None and _sentiment_row_is_partial(target_row):
+            return [target_end], None
         return [], {
             "ok": True,
             "skipped": True,
@@ -1337,18 +1599,59 @@ def _resolve_sentiment_sync_dates(
             "items": cached,
         }
 
+    partial_latest: date | None = None
     if latest_db:
-        start = date.fromisoformat(latest_db[:10]) + timedelta(days=1)
+        try:
+            latest_date = date.fromisoformat(latest_db[:10])
+        except ValueError:
+            latest_date = None
+            start = target_end
+        else:
+            start = latest_date + timedelta(days=1)
+            try:
+                cached_latest = list_days(as_of_date=latest_date.isoformat(), days=1)
+                row = (
+                    cached_latest[-1]
+                    if cached_latest
+                    and str(cached_latest[-1].get("date") or "")[:10] == latest_date.isoformat()
+                    else None
+                )
+                if row is not None and _sentiment_row_is_partial(row):
+                    partial_latest = latest_date
+                    start = min(start, latest_date)
+            except Exception:  # noqa: BLE001 — partial detection is best-effort
+                pass
     else:
         start = target_end
     dates = get_open_dates(exchange="SSE", start_date=start, end_date=target_end)
-    return (dates if dates else [target_end]), None
+    out = list(dates if dates else [target_end])
+    if partial_latest is not None and partial_latest <= target_end and partial_latest not in out:
+        out.append(partial_latest)
+        out.sort()
+    return out, None
 
 
 def _persist_sentiment_for_date(d: str) -> dict[str, Any]:
     out = compute_cn_sentiment_for_date(d)
     row = _sentiment_row_from_compute(out, d)
     rules_list = [str(x) for x in row.get("rules") or []]
+    existing: dict[str, Any] | None = None
+    try:
+        existing_rows = list_days(as_of_date=d, days=1)
+        if existing_rows:
+            cand = existing_rows[-1]
+            if str(cand.get("date") or "")[:10] == str(d)[:10]:
+                existing = cand
+    except Exception:  # noqa: BLE001 — read guard is best-effort
+        existing = None
+    # Never overwrite a healthy row with a broken/partial compute result
+    # (e.g. external breadth outage returning 0/0/0).
+    if (
+        existing is not None
+        and _sentiment_row_is_partial(row)
+        and _sentiment_row_is_healthy(existing)
+    ):
+        return existing
     upsert_daily_rows([row])
     cached = list_days(as_of_date=d, days=1)
     if cached:

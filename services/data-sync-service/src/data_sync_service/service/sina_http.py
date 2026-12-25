@@ -11,10 +11,45 @@ A Referer is required or the server returns an HTML error page.
 
 from __future__ import annotations
 
+import threading
 import urllib.parse
 import urllib.request
+from typing import Any
 
 _SINA_REFERER = "https://finance.sina.com.cn/"
+_SESSION_LOCK = threading.Lock()
+_SESSIONS: dict[int, tuple[Any, Any]] = {}
+
+
+def _get_requests_session(requests_mod: Any) -> Any:
+    """Reuse one requests.Session per requests module (keep-alive pool).
+
+    Falls back to ``requests.get`` when the module has no ``Session`` (some
+    tests inject a tiny fake requests module).
+    """
+    session_cls = getattr(requests_mod, "Session", None)
+    if not callable(session_cls):
+        return None
+    key = id(requests_mod)
+    with _SESSION_LOCK:
+        hit = _SESSIONS.get(key)
+        if hit is not None and hit[0] is requests_mod:
+            return hit[1]
+        try:
+            session = session_cls()
+            try:
+                from requests.adapters import HTTPAdapter  # type: ignore[import-not-found]
+
+                adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8, max_retries=0)
+                if hasattr(session, "mount"):
+                    session.mount("https://", adapter)
+                    session.mount("http://", adapter)
+            except Exception:  # noqa: BLE001 — adapter tuning is optional
+                pass
+        except Exception:  # noqa: BLE001
+            return None
+        _SESSIONS[key] = (requests_mod, session)
+        return session
 
 
 def _sina_headers(referer: str = _SINA_REFERER) -> dict[str, str]:
@@ -35,19 +70,29 @@ def _sina_headers(referer: str = _SINA_REFERER) -> dict[str, str]:
 def _requests_get(url: str, *, timeout: float) -> str:
     import requests  # type: ignore[import-not-found]
 
-    resp = requests.get(
+    session = _get_requests_session(requests)
+    getter = session.get if session is not None else requests.get
+    resp = getter(
         url,
         headers=_sina_headers(),
         timeout=timeout,
         proxies={"http": None, "https": None},
     )
-    if resp.status_code >= 400:
-        preview = resp.text[:160]
-        raise RuntimeError(f"http_{resp.status_code}:{preview}")
-    # Sina's HK endpoint serves GBK / GB18030; resp.apparent_encoding is reliable.
-    if not resp.encoding or resp.encoding.lower().replace("-", "") in {"utf8", "ascii"}:
-        resp.encoding = "gb18030"
-    return resp.text
+    try:
+        if resp.status_code >= 400:
+            preview = resp.text[:160]
+            raise RuntimeError(f"http_{resp.status_code}:{preview}")
+        # Sina's HK endpoint serves GBK / GB18030; resp.apparent_encoding is reliable.
+        if not resp.encoding or resp.encoding.lower().replace("-", "") in {"utf8", "ascii"}:
+            resp.encoding = "gb18030"
+        return resp.text
+    finally:
+        close = getattr(resp, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _urllib_get(url: str, *, timeout: float) -> str:
