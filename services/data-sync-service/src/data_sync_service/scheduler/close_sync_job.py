@@ -37,6 +37,27 @@ def _job_succeeded_today(job_type: str) -> bool:
     return bool((get_today_run(job_type) or {}).get("success"))
 
 
+def _close_sync_landed(result: dict) -> bool:
+    """True only when today's close is actually ready.
+
+    Pre-close partial catch-up, too-early skips, and insufficient DB coverage
+    must not mark ``close_sync`` successful.
+    """
+    if result.get("partial"):
+        return False
+    meta = result.get("meta") or {}
+    if result.get("skipped"):
+        message = str(result.get("message") or "").lower()
+        if "too early" in message:
+            return False
+        if meta.get("sufficient") is False:
+            return False
+        return True
+    if meta.get("sufficient") is False:
+        return False
+    return True
+
+
 def build_trigger() -> CronTrigger:
     return CronTrigger.from_crontab(CRON_EXPRESSION, timezone=TIMEZONE)
 
@@ -67,7 +88,8 @@ def run() -> None:
                 post.get("indexDaily"),
                 post.get("macroDaily"),
             )
-            record_success(JOB_ID)
+            if _close_sync_landed(result):
+                record_success(JOB_ID)
             if not result.get("skipped") and not result.get("partial"):
                 try:
                     run_post_close_catchup(trigger="close_sync", is_done=_job_succeeded_today)

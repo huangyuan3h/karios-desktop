@@ -621,7 +621,9 @@ def catchup_missed_eod_chain() -> None:
 
     if is_non_trading_day(now.date()):
         return
-    close_ok = bool((get_today_run("stock_close_sync") or {}).get("success"))
+    from data_sync_service.service.close_sync import is_close_sync_record_ready
+
+    close_ok = is_close_sync_record_ready(get_today_run("stock_close_sync"), now.date())
     # warm close_ok from cross-day heal: if we just caught up latest_open,
     # todayRun may still be None before close — treat latest_open success as ok.
     # Before today's close on a trading day, today's close cannot exist yet;

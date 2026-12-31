@@ -21,7 +21,9 @@ from datetime import UTC, date, datetime
 from apscheduler.triggers.cron import CronTrigger
 
 from data_sync_service.db.sync_job_record import get_today_run, insert_record
+from data_sync_service.service.close_sync import is_close_sync_record_ready
 from data_sync_service.service.paper_s3 import run_intake_s3
+from data_sync_service.service.trade_calendar_utils import shanghai_today
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +70,10 @@ def _market_trading_flag(market: str, day_iso: str) -> bool | None:
 
 
 def _close_sync_ready() -> bool:
+    target = shanghai_today()
     for alias in CLOSE_JOB_ALIASES:
         rec = get_today_run(alias)
-        if bool((rec or {}).get("success")):
+        if is_close_sync_record_ready(rec, target):
             return True
     return False
 

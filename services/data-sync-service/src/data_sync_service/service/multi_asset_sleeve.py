@@ -634,6 +634,75 @@ def _idle_pct(holdings: list[dict[str, Any]]) -> float:
     return max(0.0, 100 - min(deployed, 100))
 
 
+# Registry / M30 book tags that are never the Harbor parking leg, even when
+# the symbol happens to be in CANDIDATES (e.g. B3 gold 518880).
+_NON_HARBOR_LEGS = frozenset({"b3", "stock", "s3", "b3_bond", "s3_stock"})
+
+
+def _holding_pos_pct(h: dict[str, Any]) -> float:
+    try:
+        return float(h.get("positionPct", h.get("sleeve_pct") or 0) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _is_non_harbor_leg(h: dict[str, Any]) -> bool:
+    leg = str(h.get("leg") or "").strip().lower()
+    if not leg:
+        return False
+    if leg in _NON_HARBOR_LEGS:
+        return True
+    return leg.startswith("b3") or leg.startswith("s3")
+
+
+def _candidate_for_holding(h: dict[str, Any]) -> dict[str, str] | None:
+    sym = str(h.get("symbol") or "").upper()
+    ts = str(h.get("ts_code") or "").upper()
+    for c in CANDIDATES:
+        if sym == c["symbol"] or ts == c["ts"]:
+            return c
+    return None
+
+
+def _select_harbor_parking_holding(
+    holdings: list[dict[str, Any]],
+    etf_pick: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
+    """Pick the primary Harbor parking holding among CANDIDATES with pos > 0.
+
+    Skip explicit non-Harbor legs. Prefer the largest positionPct/sleeve_pct;
+    on a tie prefer the row matching ``etf_pick``, else the first in order.
+    """
+    pick_sym = str((etf_pick or {}).get("symbol") or "").upper()
+    pick_ts = str((etf_pick or {}).get("ts") or "").upper()
+    best_h: dict[str, Any] | None = None
+    best_c: dict[str, str] | None = None
+    best_key: tuple[float, int, int] | None = None
+    for idx, h in enumerate(holdings):
+        if _is_non_harbor_leg(h):
+            continue
+        pos = _holding_pos_pct(h)
+        if pos <= 0:
+            continue
+        cand = _candidate_for_holding(h)
+        if cand is None:
+            continue
+        sym = str(h.get("symbol") or "").upper()
+        ts = str(h.get("ts_code") or "").upper()
+        matches_pick = (
+            1
+            if pick_sym and (sym == pick_sym or ts == pick_ts or cand["symbol"] == pick_sym)
+            else 0
+        )
+        # Higher pos wins; then pick-match; then earlier index (negate idx).
+        key = (pos, matches_pick, -idx)
+        if best_key is None or key > best_key:
+            best_key = key
+            best_h = h
+            best_c = cand
+    return best_h, best_c
+
+
 def build_multi_asset_sleeve(
     *, day: str, cn_block: dict[str, Any], holdings_override=None
 ) -> dict[str, Any]:
@@ -667,29 +736,13 @@ def build_multi_asset_sleeve(
     gate_open = regime in ("Strong", "Diverging") and not panic and not circuit
     s3_buy_setup = gate_open and len(cands) > 0
 
-    held = None
-    held_c = None
-    for h in holdings:
-        # Registry rows are watchlist entries too: a parking ETF with 0% is NOT
-        # a held leg. Picking it made the sleeve "rotate" a ghost leg (513110
-        # at 0% in the 2026-11-05 screenshot) and skip the real 63.5% OIL trail.
-        try:
-            pos = float(h.get("positionPct", h.get("sleeve_pct") or 0) or 0)
-        except (TypeError, ValueError):
-            pos = 0.0
-        if pos <= 0:
-            continue
-        sym = str(h.get("symbol") or "").upper()
-        ts = str(h.get("ts_code") or "").upper()
-        for c in CANDIDATES:
-            if sym == c["symbol"] or ts == c["ts"]:
-                held = h
-                held_c = c
-                break
-        if held is not None:
-            break
-
+    # Registry rows are watchlist entries too: a parking ETF with 0% is NOT
+    # a held leg. Picking it made the sleeve "rotate" a ghost leg (513110
+    # at 0% in the 2026-11-05 screenshot) and skip the real 63.5% OIL trail.
+    # M30 books can also list a small B3 gold 518880 row before the Harbor
+    # parking 511260 row — pick the primary (largest) Harbor holding.
     etf_pick = _pick(as_of=day)
+    held, held_c = _select_harbor_parking_holding(holdings, etf_pick)
     out: dict[str, Any] = {
         "active": False,
         "action": "NONE",

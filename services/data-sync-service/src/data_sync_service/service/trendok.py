@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from cachetools import TTLCache
 
-from data_sync_service.db.daily import fetch_last_ohlcv_batch
+from data_sync_service.db.daily import fetch_last_ohlcv_batch, fetch_last_pre_close_batch
 from data_sync_service.db.industry_fund_flow import (
     get_dates_upto,
     get_rows_for_dates,
@@ -1073,6 +1073,11 @@ def compute_trendok_for_symbols(
             ts_codes.append(m[2])
 
     bars_by_code = fetch_last_ohlcv_batch(ts_codes, days=120)
+    try:
+        pre_close_by_code = fetch_last_pre_close_batch(ts_codes, days=120)
+    except Exception:
+        # Fail-open: missing pre_close keeps the existing monotonic ratchet.
+        pre_close_by_code = {}
     rt_vwap_by_code: dict[str, float] = {}
     if realtime and ts_codes:
         # >50 codes: tushare realtime_quote is fetched in parallel 50-code
@@ -1089,6 +1094,12 @@ def compute_trendok_for_symbols(
                 qt = by_code.get(code)
                 if qt:
                     bars_by_code[code] = _merge_realtime_bar(bars, qt)
+                    pre_map = dict(pre_close_by_code.get(code) or {})
+                    qt_pre = qt.get("pre_close")
+                    qt_date = _quote_trade_date(qt) or _shanghai_today_iso()
+                    if qt_pre not in (None, "") and qt_date:
+                        pre_map[str(qt_date)[:10]] = str(qt_pre)
+                    pre_close_by_code[code] = pre_map
             # Build realtime VWAP map for intraday distribution detection.
             # Tushare realtime_quote: amount in CNY, volume in shares.
             for it in items:
@@ -1157,6 +1168,10 @@ def compute_trendok_for_symbols(
     stored_stoploss_by_code = get_stoploss_batch(ts_codes)
     stoploss_upserts_by_code: dict[str, dict[str, Any]] = {}
     stoploss_deletes_by_code: set[str] = set()
+    stoploss_bars_by_code: dict[str, list[dict[str, Any]]] = {
+        code: _bars_with_pre_close(bars, pre_close_by_code.get(code))
+        for code, bars in bars_by_code.items()
+    }
     alpha_s_symbols = _load_alpha_s_symbols()
 
     # Position context from the watchlist registry: symbol -> (is_held, cost_price).
@@ -1202,12 +1217,15 @@ def compute_trendok_for_symbols(
         *,
         is_held: bool,
         use_stored: bool = True,
+        bars: list[Any] | None = None,
     ) -> tuple[float, bool]:
         """Resolve effective stoploss.
 
         - ``use_stored=False`` (exit_now): always return the freshly computed
           value without touching the store.
         - ``use_stored=True`` and held: monotonic ratchet (max with stored).
+          Stored prices are first scaled for corporate actions (ex-div/split)
+          between the stored as-of date and the latest bar.
         - ``use_stored=True`` and NOT held: ignore and delete the stored row
           (position lifecycle reset) so a later re-entry starts fresh.
         """
@@ -1226,7 +1244,27 @@ def compute_trendok_for_symbols(
             return newly_computed, False
         stored = stored_stoploss_by_code.get(ts_code)
         stored_price = stored.get("stop_loss_price") if stored else None
+        # Prefer pre_close-enriched bars captured in compute_trendok; the
+        # scoring path still passes 6-tuples that do not carry pre_close.
+        sl_bars = stoploss_bars_by_code.get(ts_code) or bars or []
+        adjusted = False
+        if stored_price is not None:
+            adj_price, adjusted = _adjust_stored_stoploss_for_corporate_actions(
+                float(stored_price),
+                stored.get("as_of_date") if stored else None,
+                sl_bars,
+            )
+            if adjusted:
+                stored_price = adj_price
         if stored_price is not None and float(stored_price) >= newly_computed:
+            if adjusted:
+                upsert_row = {
+                    "ts_code": ts_code,
+                    "stop_loss_price": float(stored_price),
+                    "as_of_date": as_of_date,
+                }
+                stoploss_upserts_by_code[ts_code] = upsert_row
+                stored_stoploss_by_code[ts_code] = upsert_row
             return float(stored_price), True
         upsert_row = {
             "ts_code": ts_code,
@@ -1282,6 +1320,90 @@ def compute_trendok_for_symbols(
     return _finalize_trendok_response(out, params=p)
 
 
+_CORP_ACTION_RATIO_EPS = 0.002
+
+
+def _iso_date(val: Any) -> str:
+    if val is None:
+        return ""
+    if hasattr(val, "isoformat"):
+        try:
+            return str(val.isoformat())[:10]
+        except Exception:
+            pass
+    s = str(val).strip()
+    if len(s) == 8 and s.isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    return s[:10]
+
+
+def _bar_as_dict(bar: Any) -> dict[str, Any]:
+    if isinstance(bar, dict):
+        return {
+            "trade_date": _iso_date(bar.get("trade_date") or bar.get("date")),
+            "close": bar.get("close"),
+            "pre_close": bar.get("pre_close"),
+        }
+    if isinstance(bar, (list, tuple)) and bar:
+        pre_close = bar[6] if len(bar) > 6 else None
+        close = bar[4] if len(bar) > 4 else None
+        return {"trade_date": _iso_date(bar[0]), "close": close, "pre_close": pre_close}
+    return {"trade_date": "", "close": None, "pre_close": None}
+
+
+def _bars_with_pre_close(
+    bars: list[Any], pre_close_by_date: dict[str, str] | None
+) -> list[dict[str, Any]]:
+    """Normalize trendok bars to dicts and attach ``pre_close`` when known."""
+    out: list[dict[str, Any]] = []
+    lookup = pre_close_by_date or {}
+    for bar in bars or []:
+        row = _bar_as_dict(bar)
+        if row.get("pre_close") in (None, "") and row.get("trade_date"):
+            attached = lookup.get(str(row["trade_date"]))
+            if attached not in (None, ""):
+                row["pre_close"] = attached
+        out.append(row)
+    return out
+
+
+def _adjust_stored_stoploss_for_corporate_actions(
+    stored_price: float,
+    stored_as_of_date: str | None,
+    bars: list[Any],
+) -> tuple[float, bool]:
+    """Scale a stored stop across ex-div / split gaps after ``stored_as_of_date``.
+
+    Consecutive bars (prev, bar) whose trade_date is strictly after the stored
+    as-of date contribute ``pre_close / prev.close`` when that ratio differs
+    from 1.0 by more than 0.002 (tiny rounding ignored). Normal sessions where
+    pre_close equals the prior close leave the stored price unchanged.
+    """
+    as_of = _iso_date(stored_as_of_date)
+    if not as_of or stored_price is None:
+        return float(stored_price), False
+    rows = [_bar_as_dict(b) for b in (bars or [])]
+    cum_factor = 1.0
+    adjusted = False
+    for i in range(1, len(rows)):
+        bar = rows[i]
+        prev = rows[i - 1]
+        bar_date = str(bar.get("trade_date") or "")
+        if not bar_date or bar_date <= as_of:
+            continue
+        pre_close = _parse_float_safe(bar.get("pre_close"))
+        prev_close = _parse_float_safe(prev.get("close"))
+        if pre_close is None or prev_close is None or pre_close <= 0 or prev_close <= 0:
+            continue
+        ratio = pre_close / prev_close
+        if abs(ratio - 1.0) > _CORP_ACTION_RATIO_EPS:
+            cum_factor *= ratio
+            adjusted = True
+    if not adjusted:
+        return float(stored_price), False
+    return round(float(stored_price) * cum_factor, 6), True
+
+
 def _resolve_effective_stoploss(
     ts_code: str,
     newly_computed: float,
@@ -1290,9 +1412,17 @@ def _resolve_effective_stoploss(
     *,
     is_held: bool = True,
     use_stored: bool = True,
+    bars: list[Any] | None = None,
 ) -> tuple[float, bool]:
     if resolver is not None:
-        return resolver(ts_code, newly_computed, as_of_date, is_held=is_held, use_stored=use_stored)
+        return resolver(
+            ts_code,
+            newly_computed,
+            as_of_date,
+            is_held=is_held,
+            use_stored=use_stored,
+            bars=bars,
+        )
     if not use_stored:
         return newly_computed, False
     stored = get_stoploss_batch([ts_code]).get(ts_code)
@@ -1313,7 +1443,26 @@ def _resolve_effective_stoploss(
     if not is_held:
         delete_stoploss(ts_code)
         return newly_computed, False
+    adjusted_price, adjusted = _adjust_stored_stoploss_for_corporate_actions(
+        float(stored_price),
+        stored.get("as_of_date") if stored else None,
+        bars or [],
+    )
+    if adjusted:
+        stored_price = adjusted_price
     if float(stored_price) >= newly_computed:
+        if adjusted:
+            # Persist the scaled stop + latest as-of so a second call does
+            # not apply the same corporate-action factor again.
+            upsert_stoploss_batch(
+                [
+                    {
+                        "ts_code": ts_code,
+                        "stop_loss_price": float(stored_price),
+                        "as_of_date": as_of_date,
+                    }
+                ]
+            )
         return float(stored_price), True
     upsert_stoploss_batch(
         [
@@ -1783,6 +1932,7 @@ def _trendok_one(
                         resolve_stoploss,
                         is_held=is_held,
                         use_stored=False,
+                        bars=bars,
                     )
                     res["stopLossPrice"] = effective_stop
                     stop_parts["final_stop_loss"] = effective_stop
@@ -1874,6 +2024,7 @@ def _trendok_one(
                             res.get("asOfDate"),
                             resolve_stoploss,
                             is_held=is_held,
+                            bars=bars,
                         )
                         stop_parts["final_stop_loss"] = effective_stop
                         stop_parts["used_stored_higher"] = used_stored

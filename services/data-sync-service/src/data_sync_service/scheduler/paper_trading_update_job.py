@@ -16,6 +16,7 @@ import logging
 from apscheduler.triggers.cron import CronTrigger
 
 from data_sync_service.db.sync_job_record import get_today_run, insert_record
+from data_sync_service.service.close_sync import is_close_sync_record_ready
 from data_sync_service.service.paper_trading import run_update
 from data_sync_service.service.trade_calendar_utils import (
     is_non_trading_day,
@@ -38,11 +39,12 @@ def build_trigger() -> CronTrigger:
 
 
 def _close_sync_ready() -> bool:
-    """True when today's stock_close_sync (or legacy alias) succeeded."""
+    """True when today's stock_close_sync (or legacy alias) covers today."""
     try:
+        target = shanghai_today()
         for alias in CLOSE_JOB_ALIASES:
             rec = get_today_run(alias)
-            if bool((rec or {}).get("success")):
+            if is_close_sync_record_ready(rec, target):
                 return True
     except Exception as exc:  # noqa: BLE001 — fail closed: stale bars must not settle
         logger.warning("paper_trading_update close_sync readiness check failed: %s", exc)

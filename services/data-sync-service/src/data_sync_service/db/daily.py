@@ -586,6 +586,64 @@ def fetch_last_ohlcv_batch(
     return out
 
 
+def fetch_last_pre_close_batch(
+    ts_codes: list[str], days: int = 120, *, as_of: str | None = None
+) -> dict[str, dict[str, str]]:
+    """Fetch last N ``pre_close`` values per ts_code.
+
+    Returns mapping: ts_code -> {YYYY-MM-DD: pre_close_str}. Used by TrendOK
+    stoploss corporate-action adjustment; scoring still uses the 6-tuple
+    OHLCV batch so existing callers keep their unpack shape.
+    """
+    ensure_table()
+    codes = [c.strip().upper() for c in ts_codes if c and c.strip()]
+    if not codes:
+        return {}
+    days2 = max(10, min(int(days), 400))
+    as_of2 = _date_str(as_of) if as_of else None
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if as_of2:
+                cur.execute(
+                    f"""
+                    SELECT ts_code, trade_date, pre_close
+                    FROM (
+                      SELECT
+                        ts_code, trade_date, pre_close,
+                        row_number() OVER (PARTITION BY ts_code ORDER BY trade_date DESC) AS rn
+                      FROM {TABLE_NAME}
+                      WHERE ts_code = ANY(%s) AND trade_date <= %s
+                    ) t
+                    WHERE rn <= %s
+                    ORDER BY ts_code ASC, trade_date ASC
+                    """,
+                    (codes, as_of2, days2),
+                )
+            else:
+                cur.execute(
+                    f"""
+                    SELECT ts_code, trade_date, pre_close
+                    FROM (
+                      SELECT
+                        ts_code, trade_date, pre_close,
+                        row_number() OVER (PARTITION BY ts_code ORDER BY trade_date DESC) AS rn
+                      FROM {TABLE_NAME}
+                      WHERE ts_code = ANY(%s)
+                    ) t
+                    WHERE rn <= %s
+                    ORDER BY ts_code ASC, trade_date ASC
+                    """,
+                    (codes, days2),
+                )
+            rows = cur.fetchall()
+    out: dict[str, dict[str, str]] = {}
+    for r in rows:
+        code = str(r[0])
+        d = r[1].strftime("%Y-%m-%d") if hasattr(r[1], "strftime") else str(r[1])
+        out.setdefault(code, {})[d] = str(r[2] or "")
+    return out
+
+
 def fetch_ohlcv_batch_between(
     ts_codes: list[str],
     start_date: str,
