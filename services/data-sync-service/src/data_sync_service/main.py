@@ -48,7 +48,10 @@ from .api.v1_explain_routes import router as v1_explain_router
 from .api.v1_quota_routes import router as v1_quota_router
 from .api.watchlist_routes import router as watchlist_router
 from .api.webhook_routes import router as webhook_router
+from .clients.tushare_pool import ensure_domestic_no_proxy
 from .scheduler import create_scheduler
+
+ensure_domestic_no_proxy()
 
 
 @asynccontextmanager

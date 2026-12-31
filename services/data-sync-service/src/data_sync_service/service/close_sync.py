@@ -54,6 +54,33 @@ def _to_yyyymmdd(d: date) -> str:
     return d.strftime("%Y%m%d")
 
 
+def _target_yyyymmdd(target_date: date | str) -> str:
+    if isinstance(target_date, date):
+        return _to_yyyymmdd(target_date)
+    s = str(target_date or "").strip()
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        return s[:10].replace("-", "")
+    digits = s.replace("-", "")
+    if len(digits) >= 8 and digits[:8].isdigit():
+        return digits[:8]
+    return s
+
+
+def is_close_sync_record_ready(rec: dict | None, target_date: date | str) -> bool:
+    """True when a close-sync run succeeded and covers ``target_date``.
+
+    A YYYYMMDD ``last_ts_code`` earlier than the target (e.g. ``20261228`` on
+    ``2026-12-29``) is not ready. Missing / non-date markers keep the legacy
+    success-only semantics so existing mocks stay valid.
+    """
+    if not rec or not rec.get("success"):
+        return False
+    marker = str(rec.get("last_ts_code") or "").strip()
+    if len(marker) == 8 and marker.isdigit():
+        return marker >= _target_yyyymmdd(target_date)
+    return True
+
+
 def _with_retry(fn, *args, tries: int = 3, base_delay: float = 1.5, **kwargs):
     """Retry a tushare network call with exponential backoff.
 
@@ -180,8 +207,13 @@ def sync_close(exchange: str = "SSE", *, force: bool = False) -> dict:
     - For each trading day: pull market-wide daily bars (paged) and adj_factor (paged).
     """
     today_run = get_today_run(JOB_TYPE)
+    # Legacy / mock records without a YYYYMMDD marker still skip immediately.
+    # Dated markers are checked after end_date is resolved so a morning
+    # catch-up of yesterday cannot freeze today's close as done.
     if today_run and today_run.get("success") and not bool(force):
-        return {"ok": True, "skipped": True, "message": "already synced today"}
+        marker = str(today_run.get("last_ts_code") or "").strip()
+        if not (len(marker) == 8 and marker.isdigit()):
+            return {"ok": True, "skipped": True, "message": "already synced today"}
 
     today = _cn_today()
     now_cn = _cn_now()
@@ -229,6 +261,14 @@ def sync_close(exchange: str = "SSE", *, force: bool = False) -> dict:
                 out_na["trade_cal"] = {"autoSynced": True, "result": trade_cal_auto}
             return out_na
         end_date = latest_open
+
+    if (
+        today_run
+        and today_run.get("success")
+        and not bool(force)
+        and is_close_sync_record_ready(today_run, end_date)
+    ):
+        return {"ok": True, "skipped": True, "message": "already synced today"}
 
     if start_date > end_date:
         # Verify DB actually has end_date data; if not, allow force to heal "false success" records.

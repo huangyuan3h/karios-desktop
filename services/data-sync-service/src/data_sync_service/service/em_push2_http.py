@@ -51,6 +51,24 @@ _EM_BLOCKED_AT: float = 0.0
 _EM_FAIL_STREAK = 0
 _EM_BLOCK_COOLDOWN_SECONDS = 15 * 60
 
+#: Failure substrings that mean the local process/proxy broke — not an
+#: East Money IP ban. Matching is case-insensitive on the joined error list.
+_LOCAL_TRANSPORT_SIGNALS: tuple[str, ...] = (
+    "too many open files",
+    "errno 24",
+    "emfile",
+    "enfile",
+    "proxyerror",
+    "unable to connect to proxy",
+    "cannot connect to proxy",
+)
+
+
+def _is_local_transport_error(errors: list[str]) -> bool:
+    """True when failure strings indicate local FD exhaustion or a dead proxy."""
+    blob = " ".join(str(e) for e in errors).lower()
+    return any(sig in blob for sig in _LOCAL_TRANSPORT_SIGNALS)
+
 
 def breaker_status() -> dict[str, Any]:
     """Process breaker snapshot for the health endpoint (OPT-126).
@@ -324,11 +342,13 @@ def em_get_json(
         # All proxy attempts failed — mark degraded so later calls skip proxy.
         _PROXY_DEGRADED = True
 
-    _EM_FAIL_STREAK += 1
-    em_breaker.record_failure(
-        scope,
-        threshold=3,
-        cooldown_s=_EM_BLOCK_COOLDOWN_SECONDS,
-    )
+    # Local FD/proxy failures must not masquerade as an East Money IP ban.
+    if not _is_local_transport_error(errors):
+        _EM_FAIL_STREAK += 1
+        em_breaker.record_failure(
+            scope,
+            threshold=3,
+            cooldown_s=_EM_BLOCK_COOLDOWN_SECONDS,
+        )
 
     raise RuntimeError("; ".join(errors[-3:]))

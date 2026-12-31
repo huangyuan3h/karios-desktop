@@ -58,6 +58,8 @@ def test_cron_job_run_logs_ok(monkeypatch: pytest.MonkeyPatch, mod_name: str) ->
     _, svc, _ = MODULES[mod_name]
     if mod_name == "hk_industry_job":
         monkeypatch.setattr(job, "get_hk_industry_status", lambda: {"missingHk": 3, "totalHk": 100})
+    if mod_name == "etf_daily_job":
+        monkeypatch.setattr(job, "sync_observation_etfs", lambda **kw: {"ok": True, "updated": 0})
     monkeypatch.setattr(job, svc, lambda **kw: {"ok": True, "updated": 5})
     msgs = _capture_logs(monkeypatch, job)
     job.run()
@@ -89,6 +91,8 @@ def test_cron_job_run_logs_failure(monkeypatch: pytest.MonkeyPatch, mod_name: st
     _, svc, _ = MODULES[mod_name]
     if mod_name == "hk_industry_job":
         monkeypatch.setattr(job, "get_hk_industry_status", lambda: {"missingHk": 5, "totalHk": 100})
+    if mod_name == "etf_daily_job":
+        monkeypatch.setattr(job, "sync_observation_etfs", lambda **kw: {"ok": True, "updated": 0})
     monkeypatch.setattr(job, svc, lambda **kw: {"ok": False, "error": "upstream down"})
     msgs = _capture_logs(monkeypatch, job)
     job.run()

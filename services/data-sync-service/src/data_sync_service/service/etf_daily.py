@@ -129,6 +129,17 @@ def sync_etf_daily_full() -> dict[str, Any]:
 
 
 SLEEVE_ETF_TS_CODES = ["518880.SH", "513350.SH", "513110.SH", "513100.SH", "511260.SH"]
+# Sector / dividend observation panel — monthly full sync left these stale.
+OBSERVATION_ETF_TS_CODES = [
+    "512010.SH",
+    "512170.SH",
+    "512690.SH",
+    "159928.SZ",
+    "510880.SH",
+    "515080.SH",
+    "512800.SH",
+    "515170.SH",
+]
 
 
 def sync_sleeve_etfs() -> dict[str, Any]:
@@ -184,6 +195,59 @@ def sync_sleeve_etfs() -> dict[str, Any]:
         insert_record(job_type=JOB_TYPE, success=False, last_ts_code=None, error_message=message)
         return {"ok": False, "error": message, "updated": total, "attempted": attempted}
     insert_record(job_type=JOB_TYPE, success=True, last_ts_code=None, error_message=None)
+    return {"ok": True, "updated": total}
+
+
+def sync_observation_etfs() -> dict[str, Any]:
+    """Incremental daily sync for the 8 sector/dividend observation ETFs.
+
+    Kept separate from ``sync_sleeve_etfs`` so Harbor sleeve success/failure
+    semantics stay unchanged. Failures here must not rewrite the sleeve job.
+    """
+    job_type = "observation_etf_daily_sync"
+    settings = get_settings()
+    if not settings.tushare_tokens:
+        insert_record(job_type=job_type, success=False, error_message="TU_SHARE_API_KEY is not set")
+        return {"ok": False, "error": "TU_SHARE_API_KEY is not set"}
+
+    pro = get_pool().pro()
+    total = 0
+    attempted = 0
+    fetched = 0
+    for ts_code in OBSERVATION_ETF_TS_CODES:
+        try:
+            last_date = get_last_trade_date(ts_code)
+            if last_date is None:
+                start_date = FULL_START_DATE
+            else:
+                start_date = _date_to_yyyymmdd(last_date + timedelta(days=1))
+            code_end = _sync_end_date(ts_code)
+            if start_date > code_end:
+                continue
+            attempted += 1
+            df = pro.fund_daily(
+                ts_code=ts_code,
+                start_date=start_date,
+                end_date=code_end,
+                fields=",".join(DAILY_FIELDS),
+            )
+            if df is not None and not df.empty:
+                fetched += 1
+                total += upsert_from_dataframe(df)
+        except Exception as exc:  # noqa: BLE001
+            insert_record(
+                job_type=job_type,
+                success=False,
+                last_ts_code=ts_code,
+                error_message=str(exc),
+            )
+            return {"ok": False, "error": str(exc), "ts_code": ts_code, "updated": total}
+        time.sleep(0.35)
+    if attempted > 0 and fetched == 0:
+        message = f"all {attempted} observation ETF fetches returned empty data"
+        insert_record(job_type=job_type, success=False, last_ts_code=None, error_message=message)
+        return {"ok": False, "error": message, "updated": total, "attempted": attempted}
+    insert_record(job_type=job_type, success=True, last_ts_code=None, error_message=None)
     return {"ok": True, "updated": total}
 
 
