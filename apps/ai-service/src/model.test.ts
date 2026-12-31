@@ -7,6 +7,7 @@ import {
   getAlphaGatewayBundle,
   getAlphaRadarModelBundle,
   ALPHA_GATEWAY_MODEL_ID,
+  ALPHA_GATEWAY_FALLBACK_MODEL_ID,
   DECISION_DEFAULT_MODEL_ID,
   rewriteDeveloperMessageRolesInJsonString,
   rewriteOpenAiCompatibleRequestBody,
@@ -319,6 +320,8 @@ describe('getAlphaGatewayBundle', () => {
 
   beforeEach(() => {
     process.env = { ...originalEnv };
+    delete process.env.ALPHA_GATEWAY_MODEL_ID;
+    delete process.env.ALPHA_GATEWAY_FALLBACK_MODEL_ID;
   });
 
   afterEach(() => {
@@ -336,9 +339,10 @@ describe('getAlphaGatewayBundle', () => {
     const r = await getAlphaRadarModelBundle();
     expect(r.modelId).toBe('gpt-test-model');
     expect(r.looseStructuredOutputs).toBe(false);
+    expect(r.fallbackModelId).toBeNull();
   });
 
-  it('prefers the hardcoded gateway free model when the key is set', async () => {
+  it('prefers the default free primary and fallback models when the key is set', async () => {
     process.env.VERCEL_API_GATEWAY = 'gateway-test-key';
     process.env.AI_MODEL = 'gpt-test-model';
     const gw = getAlphaGatewayBundle();
@@ -347,6 +351,28 @@ describe('getAlphaGatewayBundle', () => {
     expect(gw?.looseStructuredOutputs).toBe(true);
     const r = await getAlphaRadarModelBundle();
     expect(r.modelId).toBe(ALPHA_GATEWAY_MODEL_ID);
-    expect(r.fallbackModel).toBeNull();
+    expect(r.fallbackModelId).toBe(ALPHA_GATEWAY_FALLBACK_MODEL_ID);
+    expect(r.fallbackModel).not.toBeNull();
+  });
+
+  it('honours trimmed ALPHA_GATEWAY_MODEL_ID and ALPHA_GATEWAY_FALLBACK_MODEL_ID overrides', async () => {
+    process.env.VERCEL_API_GATEWAY = 'gateway-test-key';
+    process.env.ALPHA_GATEWAY_MODEL_ID = '  custom/primary  ';
+    process.env.ALPHA_GATEWAY_FALLBACK_MODEL_ID = '  custom/fallback  ';
+    const gw = getAlphaGatewayBundle();
+    expect(gw?.modelId).toBe('custom/primary');
+    const r = await getAlphaRadarModelBundle();
+    expect(r.modelId).toBe('custom/primary');
+    expect(r.fallbackModelId).toBe('custom/fallback');
+    expect(r.fallbackModel).not.toBeNull();
+  });
+
+  it('falls back to the default ids when env overrides are blank', async () => {
+    process.env.VERCEL_API_GATEWAY = 'gateway-test-key';
+    process.env.ALPHA_GATEWAY_MODEL_ID = '   ';
+    process.env.ALPHA_GATEWAY_FALLBACK_MODEL_ID = '';
+    const r = await getAlphaRadarModelBundle();
+    expect(r.modelId).toBe(ALPHA_GATEWAY_MODEL_ID);
+    expect(r.fallbackModelId).toBe(ALPHA_GATEWAY_FALLBACK_MODEL_ID);
   });
 });

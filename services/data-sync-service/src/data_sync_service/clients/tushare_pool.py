@@ -23,6 +23,7 @@ by one lock (same precedent as ``realtime_quote._TUSHARE_TOKEN_LOCK``).
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -34,6 +35,41 @@ from zoneinfo import ZoneInfo
 logger = logging.getLogger(__name__)
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+#: Domestic hosts that must bypass a dead local HTTP(S)_PROXY (ClashX etc.).
+#: Overseas sources (yfinance) still honour HTTP_PROXY / HTTPS_PROXY.
+DOMESTIC_NO_PROXY_HOSTS: tuple[str, ...] = (
+    "127.0.0.1",
+    "localhost",
+    "api.waditu.com",
+    ".waditu.com",
+    ".eastmoney.com",
+    ".sina.com.cn",
+    ".10jqka.com.cn",
+    ".cninfo.com.cn",
+)
+
+
+def ensure_domestic_no_proxy() -> None:
+    """Merge domestic hosts into NO_PROXY / no_proxy without touching proxy URLs.
+
+    Idempotent. Existing entries are preserved; dedup is case-insensitive.
+    HTTP_PROXY / HTTPS_PROXY are left alone so overseas fetches keep working.
+    """
+    for key in ("NO_PROXY", "no_proxy"):
+        raw = os.environ.get(key, "")
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+        seen = {p.lower() for p in parts}
+        merged = list(parts)
+        for host in DOMESTIC_NO_PROXY_HOSTS:
+            lowered = host.lower()
+            if lowered not in seen:
+                merged.append(host)
+                seen.add(lowered)
+        os.environ[key] = ",".join(merged)
+
+
+ensure_domestic_no_proxy()
 
 #: Substrings (lower-cased) in an exception message that mean "this key is
 #: rate-limited — rotate, don't count it as a hard failure".

@@ -243,29 +243,47 @@ export function getStrategyFallbackModelId(): string | null {
 export const DECISION_DEFAULT_MODEL_ID = 'gemini-3.6-flash';
 
 /**
- * Alpha module model (hardcoded): Vercel AI Gateway free fin model.
+ * Alpha module model: Vercel AI Gateway free models.
  *
  * When VERCEL_API_GATEWAY is set, alpha-radar routes use this and nothing
  * else changes (chat/news/broker/decision keep the global model).
- * Free models churn — swap ALPHA_GATEWAY_MODEL_ID when this one disappears.
+ * Free models churn — swap ALPHA_GATEWAY_MODEL_ID / ALPHA_GATEWAY_FALLBACK_MODEL_ID
+ * when a vendor retires them. Env vars of the same names override the defaults.
  * trend_json records the serving model id per trend (routes attach `model`),
  * so future research can split card cohorts by generator.
  */
 export const ALPHA_GATEWAY_BASE_URL = 'https://ai-gateway.vercel.sh/v1';
-export const ALPHA_GATEWAY_MODEL_ID = 'inclusionai/ling-3.0-flash-fin-free';
+export const ALPHA_GATEWAY_MODEL_ID = 'reflection/beam-contributor';
+export const ALPHA_GATEWAY_FALLBACK_MODEL_ID = 'recursive/flint-v1.1';
 
-export function getAlphaGatewayBundle(): ResolvedModelBundle | null {
+function resolveAlphaGatewayModelId(): string {
+  return asTrimmedString(process.env.ALPHA_GATEWAY_MODEL_ID) || ALPHA_GATEWAY_MODEL_ID;
+}
+
+function resolveAlphaGatewayFallbackModelId(): string {
+  return (
+    asTrimmedString(process.env.ALPHA_GATEWAY_FALLBACK_MODEL_ID) || ALPHA_GATEWAY_FALLBACK_MODEL_ID
+  );
+}
+
+function createAlphaGatewayClient() {
   const apiKey = asTrimmedString(process.env.VERCEL_API_GATEWAY);
   if (!apiKey) return null;
-  const client = createOpenAI({
+  return createOpenAI({
     apiKey,
     baseURL: ALPHA_GATEWAY_BASE_URL,
     fetch: withFetchTimeout(openAiCompatibleFetch(ALPHA_GATEWAY_BASE_URL)),
   });
+}
+
+export function getAlphaGatewayBundle(): ResolvedModelBundle | null {
+  const client = createAlphaGatewayClient();
+  if (!client) return null;
+  const modelId = resolveAlphaGatewayModelId();
   return {
-    model: client.chat(ALPHA_GATEWAY_MODEL_ID),
+    model: client.chat(modelId),
     provider: 'openai',
-    modelId: ALPHA_GATEWAY_MODEL_ID,
+    modelId,
     // Non-OpenAI backend: json_object mode instead of json_schema.
     looseStructuredOutputs: true,
   };
@@ -281,11 +299,23 @@ export async function getAlphaRadarModelBundle(): Promise<{
 }> {
   const gw = getAlphaGatewayBundle();
   if (gw) {
+    const fallbackId = resolveAlphaGatewayFallbackModelId();
+    // Same id as primary is not a useful second hop.
+    if (fallbackId === gw.modelId) {
+      return {
+        model: gw.model,
+        modelId: gw.modelId,
+        fallbackModel: null,
+        fallbackModelId: null,
+        looseStructuredOutputs: gw.looseStructuredOutputs,
+      };
+    }
+    const client = createAlphaGatewayClient();
     return {
       model: gw.model,
       modelId: gw.modelId,
-      fallbackModel: null,
-      fallbackModelId: null,
+      fallbackModel: client ? client.chat(fallbackId) : null,
+      fallbackModelId: fallbackId,
       looseStructuredOutputs: gw.looseStructuredOutputs,
     };
   }
