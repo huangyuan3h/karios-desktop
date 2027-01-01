@@ -10,6 +10,7 @@ import type {
 import type { MainlineAllowSet } from '@/lib/hot-industry-picks';
 import { getShanghaiMinutes } from '@/lib/market-hours';
 import { isEtfWatchlistSymbol } from '@/lib/symbols';
+import { parkingKeyForSymbol } from '@/lib/parking-universe';
 import { isGapUpWeakMarket, isIntradaySurge } from '@/lib/watchlist-metrics';
 
 export const CHANDELIER_ARM_PNL_PCT = 10;
@@ -26,6 +27,8 @@ export const S3_ATR_STOP_MULT = 2.0;
 export const ETF_FALLBACK_MAX_LOSS_PCT = 0.05;
 /** ETF fallback stop: max drawdown from peak once position is in profit (trail). */
 export const ETF_FALLBACK_TRAIL_PCT = 0.07;
+/** Harbor parking leg trail (mirrors harbor.TRAIL_PCT = 8.0). Exit only when close < peak x (1 - 8%). */
+export const HARBOR_PARKING_TRAIL_PCT = 0.08;
 export const BUY_SCORE_MIN = 80;
 /** TIP-007: Score floor for B_momentum intraday surge allow (6%→9%). */
 export const MOMENTUM_SURGE_SCORE_MIN = 85;
@@ -1119,6 +1122,23 @@ export function deriveActionCard(opts: {
       etfFallback = true;
     }
   }
+  // Harbor parking legs (GOLD / OIL / NASDAQ / BOND10) exit ONLY on the engine
+  // trail: close < peak x (1 - TRAIL 8%). The TrendOK structural stop is a
+  // watchlist support line clamped with min(final_stop, current); after the
+  // 511260 ex-div scale-down the ratchet stored that clamped close, so
+  // price <= stop was true by equality (false HARD_STOP_HIT). 518880 kept a
+  // stored structural stop above its price although the 8% trail never fired.
+  // Use the parking trail line (peak = registry maxPrice since entry) instead.
+  const parkingLeg = held && isEtf && parkingKeyForSymbol(symbol) != null;
+  if (parkingLeg) {
+    const peaks = [maxPrice, currentPrice].filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
+    );
+    if (peaks.length) {
+      hardStop = Math.max(...peaks) * (1 - HARBOR_PARKING_TRAIL_PCT);
+      etfFallback = false;
+    }
+  }
   // OPT-099: held stocks use the S-3 fixed trailing line (peak × (1-8%) CN /
   // (1-12%) HK), armed from entry — exactly the engine's trailing_stop_pct.
   // The ATR chandelier (peak − 2×ATR14, armed only at +10% PnL) stays for
@@ -1142,7 +1162,8 @@ export function deriveActionCard(opts: {
           atr14,
         });
 
-  const exitStop = held ? trail.exitStop : null;
+  // Parking legs: no ATR chandelier; the exit line is the Harbor 8% trail.
+  const exitStop = held ? (parkingLeg ? hardStop : trail.exitStop) : null;
   const entryTrigger = held ? null : num(trendok?.buyZoneHigh);
   let distPct: number | null = null;
   if (held) {

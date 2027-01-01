@@ -963,6 +963,104 @@ def _phantom_must_act(card: dict[str, Any]) -> bool:
     return etf and str(card.get("why") or "") == "MAX_HOLD"
 
 
+_PARKING_CARD_CODES = (
+    "518880",
+    "518800",
+    "513350",
+    "159518",
+    "561570",
+    "513110",
+    "513100",
+    "513500",
+    "159941",
+    "511260",
+    "511010",
+)
+# Mirror of harbor.TRAIL_PCT (8.0) — read from the engine, never a second rule.
+_PARKING_TRAIL_FALLBACK_PCT = 8.0
+
+
+def _is_parking_card_symbol(symbol: Any) -> bool:
+    s = str(symbol or "").strip().upper()
+    if not s.startswith("ETF:"):
+        return False
+    return s.split(":")[-1].split(".")[0] in _PARKING_CARD_CODES
+
+
+def _parking_trail_pct() -> float:
+    try:
+        from data_sync_service.service.harbor import TRAIL_PCT
+
+        return float(TRAIL_PCT)
+    except Exception:  # noqa: BLE001
+        return _PARKING_TRAIL_FALLBACK_PCT
+
+
+def _reconcile_parking_stop_cards(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Held Harbor parking legs exit only on the engine trail (close < peak x (1 - 8%)).
+
+    Snapshot cards are computed by the watchlist execution card, whose ETF hard
+    stop is the TrendOK structural stop. For parking legs that line is not the
+    strategy exit: 511260 stored the clamped current close (price == stop ->
+    HARD_STOP_HIT by equality) and 518880 kept a structural stop above price.
+    A stored EXIT/TRIM HARD_STOP_HIT / TRAIL_STOP_TRIM card on a held parking
+    leg whose price is still above the Harbor trail line is shown as HOLD.
+    A real trail breach (price <= peak x 0.92) is left untouched. Annotation
+    only: stored snapshots and engine rules are not modified.
+    """
+    out: list[dict[str, Any]] = []
+    trail_pct = None
+    for card in cards:
+        action = str(card.get("action") or "").upper()
+        why = str(card.get("why") or "")
+        if (
+            action not in {"EXIT", "TRIM"}
+            or why not in {"HARD_STOP_HIT", "TRAIL_STOP_TRIM", "ETF_FALLBACK_TRIM"}
+            or not _is_parking_card_symbol(card.get("symbol"))
+        ):
+            out.append(card)
+            continue
+        pct = card.get("positionPct")
+        try:
+            held = pct is not None and float(pct) > 0
+        except (TypeError, ValueError):
+            held = False
+        price = _num(card.get("currentPrice"))
+        peaks = [
+            v
+            for v in (_num(card.get("peak")), price)
+            if v is not None and v > 0
+        ]
+        if not held or price is None or price <= 0 or not peaks:
+            out.append(card)
+            continue
+        if trail_pct is None:
+            trail_pct = _parking_trail_pct()
+        peak = max(peaks)
+        trail_line = peak * (1 - trail_pct / 100.0)
+        if price < trail_line - 1e-9:  # engine: close < peak x (1 - trail)
+            out.append(card)
+            continue
+        fixed = dict(card)
+        fixed["action"] = "HOLD"
+        fixed["why"] = "PARKING_TRAIL_HOLD"
+        fixed["snapshotAction"] = card.get("action")
+        fixed["snapshotWhy"] = card.get("why")
+        fixed["parkingTrailLine"] = round(trail_line, 6)
+        fixed["parkingTrailPeak"] = peak
+        fixed["hardStop"] = round(trail_line, 6)
+        fixed["exitStop"] = round(trail_line, 6)
+        fixed["trigger"] = round(trail_line, 6)
+        fixed["distPct"] = round((price - trail_line) / price * 100, 6)
+        fixed["note"] = (
+            "Harbor parking leg: exit only on trail "
+            f"{trail_pct:g}% from peak; snapshot {action}/{why} came from the "
+            "TrendOK structural stop and is not a strategy exit."
+        )
+        out.append(fixed)
+    return out
+
+
 def _rank_attention_cards(
     cards: list[dict[str, Any]], *, gate: dict[str, Any] | None
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -1074,6 +1172,7 @@ def _execution_block(
         snap = ej.fetch_latest_snapshot(trade_date=day)
         if snap:
             cards = [c for c in (snap.get("cards") or []) if isinstance(c, dict)]
+            cards = _reconcile_parking_stop_cards(cards)
             ranked, attention = _rank_attention_cards(cards, gate=gate)
             block["attention"] = attention
             block["latestSnapshot"] = {
