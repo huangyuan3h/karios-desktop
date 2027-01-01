@@ -1103,6 +1103,12 @@ def _daily_rows_for_date(
 ) -> list[tuple[str, float | None, float | None, float | None, float | None, str | None]]:
     """
     Return tuples: (ts_code, pre_close, high, close, pct_chg, name).
+
+    A-share sentiment only: daily also stores HK bars (.HK), which have no
+    10%/20% price limit, so they must not enter the close-limit-up pool
+    (yesterday limit-up premium) or the touched/closed limit-up counts
+    (failed limit-up rate). Same universe filter as
+    _fetch_cn_market_breadth_from_db (SH / SZ / BJ, never HK).
     """
     ensure_daily()
     ensure_stock_basic()
@@ -1114,8 +1120,10 @@ def _daily_rows_for_date(
                 FROM daily d
                 LEFT JOIN stock_basic b ON b.ts_code = d.ts_code
                 WHERE d.trade_date = %s
+                  AND d.ts_code NOT LIKE %s
+                  AND (d.ts_code LIKE %s OR d.ts_code LIKE %s OR d.ts_code LIKE %s)
                 """,
-                (d0.isoformat(),),
+                (d0.isoformat(), "%.HK", "%.SH", "%.SZ", "%.BJ"),
             )
             rows = cur.fetchall()
     out: list[tuple[str, float | None, float | None, float | None, float | None, str | None]] = []
@@ -1123,8 +1131,18 @@ def _daily_rows_for_date(
         ts_code = str(r[0] or "")
         if not ts_code:
             continue
+        if not _is_cn_a_share_ts_code(ts_code):
+            continue
         out.append((ts_code, r[1], r[2], r[3], r[4], str(r[5]) if r[5] is not None else None))
     return out
+
+
+def _is_cn_a_share_ts_code(ts_code: str) -> bool:
+    """True for SH / SZ / BJ A-share rows; HK (and any other market) is excluded."""
+    code = str(ts_code or "").strip().upper()
+    if not code or code.endswith(".HK"):
+        return False
+    return code.endswith((".SH", ".SZ", ".BJ"))
 
 
 def _close_limit_up_pool_codes(d0: date) -> list[str]:
